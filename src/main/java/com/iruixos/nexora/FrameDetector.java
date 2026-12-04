@@ -16,7 +16,7 @@ final class FrameDetector {
         return null;
     }
     private static Frame scan(Block start,String plane,int limit,Material activation,int minimum) {
-        if(!replaceable(start))return null;
+        if(!loaded(start) || !replaceable(start))return null;
         BlockFace[] directions=plane.equals("X")?new BlockFace[]{BlockFace.EAST,BlockFace.WEST,BlockFace.UP,BlockFace.DOWN}:new BlockFace[]{BlockFace.NORTH,BlockFace.SOUTH,BlockFace.UP,BlockFace.DOWN};
         Set<String> visited=new HashSet<>(), boundary=new HashSet<>();
         ArrayDeque<Block> pending=new ArrayDeque<>(); List<Block> inside=new ArrayList<>();
@@ -25,10 +25,11 @@ final class FrameDetector {
         while(!pending.isEmpty()) {
             Block b=pending.removeFirst();String key=Gate.key(b);
             if(!visited.add(key))continue;
-            if(!b.getChunk().isLoaded() || !replaceable(b))return null;
+            if(!loaded(b) || !replaceable(b))return null;
             inside.add(b);if(inside.size()>limit)return null;
             for(BlockFace face:directions) {
                 Block n=b.getRelative(face);String nk=Gate.key(n);
+                if(!loaded(n)) return null;
                 if(replaceable(n)) {if(!visited.contains(nk))pending.add(n);}
                 else {
                     if(!n.getType().isSolid())return null;
@@ -38,6 +39,10 @@ final class FrameDetector {
         }
         if(inside.size()<2||activationCount<minimum)return null;
         return new Frame(plane,inside);
+    }
+    private static boolean loaded(Block b) {
+        return b.getY()>=b.getWorld().getMinHeight() && b.getY()<b.getWorld().getMaxHeight()
+                && b.getWorld().isChunkLoaded(b.getX()>>4,b.getZ()>>4);
     }
     private static boolean replaceable(Block b){return b.getType()==Material.AIR||b.getType()==Material.CAVE_AIR||b.getType()==Material.WATER;}
 }

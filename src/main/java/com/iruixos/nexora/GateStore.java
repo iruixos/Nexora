@@ -11,15 +11,47 @@ final class GateStore implements AutoCloseable {
         try(Statement s=db.createStatement()) {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS networks (name_key TEXT PRIMARY KEY, display_name TEXT NOT NULL, owner TEXT NOT NULL, routing TEXT NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS gates (id TEXT PRIMARY KEY, world TEXT NOT NULL, owner TEXT NOT NULL, network_key TEXT NOT NULL, display_name TEXT NOT NULL, plane TEXT NOT NULL, cells TEXT NOT NULL, originals TEXT NOT NULL)");
+            s.executeUpdate("CREATE INDEX IF NOT EXISTS idx_gates_network ON gates(network_key)");
+            s.executeUpdate("DELETE FROM networks WHERE NOT EXISTS(SELECT 1 FROM gates WHERE gates.network_key=networks.name_key)");
             // Additive migration: existing gate records remain unchanged and use legacy automatic exits.
-            boolean hasExit=false;
+            Set<String> names=new HashSet<>();
             try(ResultSet columns=s.executeQuery("PRAGMA table_info(gates)")){
-                while(columns.next())if("preferred_exit".equalsIgnoreCase(columns.getString("name")))hasExit=true;
+                while(columns.next())names.add(columns.getString("name"));
             }
-            if(!hasExit)s.executeUpdate("ALTER TABLE gates ADD COLUMN preferred_exit TEXT");
+            if(!names.contains("lifecycle"))s.executeUpdate("ALTER TABLE gates ADD COLUMN lifecycle TEXT NOT NULL DEFAULT 'PENDING'");
+            if(!names.contains("applied_mode"))s.executeUpdate("ALTER TABLE gates ADD COLUMN applied_mode TEXT");
+            if(!names.contains("preferred_exit"))s.executeUpdate("ALTER TABLE gates ADD COLUMN preferred_exit TEXT");
         }
     }
     record Network(String key,String display,UUID owner,String routing) {}
+    List<Network> networks() throws SQLException {
+        List<Network> result=new ArrayList<>();
+        try(Statement stmt=db.createStatement();ResultSet r=stmt.executeQuery("SELECT * FROM networks")){
+            while(r.next())result.add(new Network(r.getString("name_key"),r.getString("display_name"),UUID.fromString(r.getString("owner")),r.getString("routing")));
+        }
+        return result;
+    }
+    void create(Network newNetwork,Gate gate) throws SQLException {
+        transactional(()->{if(newNetwork!=null)insertNetwork(newNetwork);insert(gate);});
+    }
+    void retire(Gate gate) throws SQLException {
+        transactional(()->{delete(gate.id);deleteEmptyNetwork(gate.networkKey);});
+    }
+    private interface Operation { void run() throws SQLException; }
+    private void transactional(Operation op)throws SQLException {
+        db.setAutoCommit(false);
+        try {op.run();db.commit();}
+        catch(SQLException | RuntimeException ex){db.rollback();throw ex;}
+        finally{db.setAutoCommit(true);}
+    }
+    void persist(Gate g, Gate.State state, Gate.Mode mode) throws SQLException {
+        if(g.state==state && g.appliedMode==mode)return;
+        try(PreparedStatement stmt=db.prepareStatement("UPDATE gates SET lifecycle=?,applied_mode=? WHERE id=?")){
+            stmt.setString(1,state.name());stmt.setString(2,mode==null?null:mode.name());stmt.setString(3,g.id.toString());
+            if(stmt.executeUpdate()!=1)throw new SQLException("Missing gate "+g.id);
+        }
+        g.state=state;g.appliedMode=mode;
+    }
     Network network(String key) throws SQLException {
         try(PreparedStatement s=db.prepareStatement("SELECT * FROM networks WHERE name_key=?")){s.setString(1,key);try(ResultSet r=s.executeQuery()) {return r.next()?new Network(key,r.getString("display_name"),UUID.fromString(r.getString("owner")),r.getString("routing")):null;}}
     }
@@ -42,7 +74,11 @@ final class GateStore implements AutoCloseable {
             while(r.next()) {
                 Map<String,String> originals=new HashMap<>();String raw=r.getString("originals");
                 if(!raw.isEmpty())for(String pair:raw.split(";")){int i=pair.indexOf('=');if(i>0)originals.put(pair.substring(0,i),pair.substring(i+1));}
-                result.add(new Gate(UUID.fromString(r.getString("id")),UUID.fromString(r.getString("world")),UUID.fromString(r.getString("owner")),r.getString("network_key"),r.getString("display_name"),r.getString("plane"),List.of(r.getString("cells").split(";")),originals,parseExit(r.getString("preferred_exit"))));
+                Gate gate=new Gate(UUID.fromString(r.getString("id")),UUID.fromString(r.getString("world")),UUID.fromString(r.getString("owner")),r.getString("network_key"),r.getString("display_name"),r.getString("plane"),List.of(r.getString("cells").split(";")),originals,parseExit(r.getString("preferred_exit")));
+                gate.state=Gate.State.valueOf(r.getString("lifecycle"));
+                gate.verifyLoadedSurface=gate.state==Gate.State.ACTIVE;
+                String mode=r.getString("applied_mode");gate.appliedMode=mode==null?null:Gate.Mode.valueOf(mode);
+                result.add(gate);
             }
         }
         return result;

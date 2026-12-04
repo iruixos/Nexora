@@ -12,7 +12,7 @@ import java.util.*;
 /** Experimental resource-pack-backed portal plane. Does not modify world blocks. */
 final class EventHorizonRenderer {
     private final JavaPlugin plugin;
-    private final Map<UUID, UUID> displays = new HashMap<>();
+    private final Map<UUID,List<UUID>> displays = new HashMap<>();
     private String activeTexture = "";
     private java.util.function.Consumer<Entity> spawnListener = entity -> {};
     void onSpawn(java.util.function.Consumer<Entity> listener) { this.spawnListener = listener; }
@@ -43,51 +43,45 @@ final class EventHorizonRenderer {
         };
         Set<UUID> valid=new HashSet<>();
         for(Gate gate:gates){
-            if(gate.cells.isEmpty() || gate.world()==null)continue;
+            if(!gate.active() || !gate.loaded())continue;
             World world=gate.world();
-            boolean loaded=true;
-            int minX=Integer.MAX_VALUE,minY=Integer.MAX_VALUE,minZ=Integer.MAX_VALUE;
-            int maxX=Integer.MIN_VALUE,maxY=Integer.MIN_VALUE,maxZ=Integer.MIN_VALUE;
-            for(String cell:gate.cells){
-                int[] c=Gate.coords(cell);
-                if(!world.isChunkLoaded(c[0]>>4,c[2]>>4)){loaded=false;break;}
-                minX=Math.min(minX,c[0]);minY=Math.min(minY,c[1]);minZ=Math.min(minZ,c[2]);
-                maxX=Math.max(maxX,c[0]);maxY=Math.max(maxY,c[1]);maxZ=Math.max(maxZ,c[2]);
-            }
-            if(!loaded)continue;
             valid.add(gate.id);
-            Entity existing=displays.containsKey(gate.id)?Bukkit.getEntity(displays.get(gate.id)):null;
-            if(existing instanceof ItemDisplay && existing.isValid())continue;
-            displays.remove(gate.id);
-            float width=gate.plane.equals("X")?maxX-minX+1:maxZ-minZ+1;
-            float height=maxY-minY+1;
-            Location center=new Location(world,(minX+maxX+1)/2.0,(minY+maxY+1)/2.0,(minZ+maxZ+1)/2.0);
-            ItemStack item=new ItemStack(Material.PAPER);
-            ItemMeta meta=item.getItemMeta();
-            meta.setItemModel(new NamespacedKey("nexora",modelKey));
-            item.setItemMeta(meta);
-            final float fw=width,fh=height;
-            final boolean rotate=gate.plane.equals("Z");
-            ItemDisplay display=world.spawn(center,ItemDisplay.class,entity->{
-                entity.setItemStack(item);
-                entity.setItemDisplayTransform(ItemDisplay.ItemDisplayTransform.NONE);
-                Quaternionf rotation=rotate?new Quaternionf().rotateY((float)Math.PI/2):new Quaternionf();
-                entity.setTransformation(new org.bukkit.util.Transformation(new Vector3f(),rotation,new Vector3f(fw,fh,1),new Quaternionf()));
-                entity.setViewRange(8f);
-                entity.setDisplayWidth(Math.max(1,fw));entity.setDisplayHeight(Math.max(1,fh));
-                entity.setPersistent(false);
-                entity.addScoreboardTag("nexora-event-horizon");
-            });
-            displays.put(gate.id,display.getUniqueId());
-            spawnListener.accept(display);
+            var previous=displays.get(gate.id);
+            if(previous!=null && previous.size()==gate.tiles.size() && previous.stream().map(Bukkit::getEntity).allMatch(e->e instanceof ItemDisplay && e.isValid()))continue;
+            remove(gate.id);
+            var created=new ArrayList<UUID>();
+            displays.put(gate.id,created);
+            for(Gate.Tile tile:gate.tiles){
+                float width=tile.width(),height=tile.height();
+                boolean acrossX=gate.plane.equals("X");
+                Location center=new Location(world,tile.x()+(acrossX?width:1)/2.0,tile.y()+height/2.0,tile.z()+(acrossX?1:width)/2.0);
+                ItemStack item=new ItemStack(Material.PAPER);
+                ItemMeta meta=item.getItemMeta();
+                meta.setItemModel(new NamespacedKey("nexora",modelKey));
+                item.setItemMeta(meta);
+                final float fw=width,fh=height;
+                final boolean rotate=gate.plane.equals("Z");
+                ItemDisplay display=world.spawn(center,ItemDisplay.class,entity->{
+                    entity.setItemStack(item);
+                    entity.setItemDisplayTransform(ItemDisplay.ItemDisplayTransform.NONE);
+                    Quaternionf rotation=rotate?new Quaternionf().rotateY((float)Math.PI/2):new Quaternionf();
+                    entity.setTransformation(new org.bukkit.util.Transformation(new Vector3f(),rotation,new Vector3f(fw,fh,1),new Quaternionf()));
+                    entity.setViewRange(8f);
+                    entity.setDisplayWidth(Math.max(1,fw));entity.setDisplayHeight(Math.max(1,fh));
+                    entity.setPersistent(false);
+                    entity.addScoreboardTag("nexora-event-horizon");
+                });
+                created.add(display.getUniqueId());
+                spawnListener.accept(display);
+            }
         }
         for(UUID id:new HashSet<>(displays.keySet()))if(!valid.contains(id))remove(id);
     }
     Collection<Entity> entities(){
         List<Entity> result = new ArrayList<>();
-        for (UUID id : displays.values()) { Entity e = Bukkit.getEntity(id); if (e != null) result.add(e); }
+        for(var ids:displays.values())for(UUID id:ids) { Entity e = Bukkit.getEntity(id); if (e != null) result.add(e); }
         return result;
     }
-    void remove(UUID id){UUID entityId=displays.remove(id);if(entityId!=null){Entity entity=Bukkit.getEntity(entityId);if(entity!=null)entity.remove();}}
+    void remove(UUID id){var ids=displays.remove(id);if(ids!=null)for(var entityId:ids){Entity entity=Bukkit.getEntity(entityId);if(entity!=null)entity.remove();}}
     void clear(){for(UUID id:new HashSet<>(displays.keySet()))remove(id);}
 }

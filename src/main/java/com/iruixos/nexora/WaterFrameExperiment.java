@@ -32,7 +32,6 @@ final class WaterFrameExperiment {
     // Avoid re-sending the same fake block every 10 ticks. Reapply occasionally for chunk refreshes.
     private long tickCount;
     private String appliedRenderSignature = "";
-    private int refreshCounter;
     private final Map<UUID, Set<Location>> collisionSafe = new HashMap<>();
     private final BlockData water = Bukkit.createBlockData(Material.WATER);
 
@@ -143,7 +142,9 @@ final class WaterFrameExperiment {
         tickCount++;
         // Re-send periodically, rather than on every tick. This avoids continual
         // block render rebuilds and reduces visual flicker when the camera moves.
-        boolean periodicResync = tickCount % 10 == 0; // 5 seconds at 10-tick scheduling
+        long configured=plugin.getConfig().getLong("portal.experimental-water-frame.rendering.refresh-interval-ticks",200);
+        boolean periodicResync=configured>0 && tickCount>=Math.ceil(configured/10.0);
+        if(periodicResync)tickCount=0;
         for (Player player : Bukkit.getOnlinePlayers()) {
             Map<Location, BlockData> wanted = new HashMap<>();
             Location playerPos = player.getLocation();

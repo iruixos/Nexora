@@ -12,6 +12,21 @@ final class Gate {
     final UUID id, worldId, owner;
     final String networkKey, networkDisplay;
     final String plane;
+    enum Mode { WATER, EVENT_HORIZON }
+    enum State { PENDING, ACTIVE, SUSPENDED, RESTORING, RELEASING, CLEARING }
+    State state = State.PENDING;
+    Mode appliedMode;
+    boolean verifyLoadedSurface;
+    final Set<String> boundary = new LinkedHashSet<>();
+    final Set<Long> frameChunks = new LinkedHashSet<>();
+    final Set<Long> arrivalChunks = new LinkedHashSet<>();
+    final Set<String> interior;
+    final List<int[]> geometry;
+    final List<int[]> arrivalOrder;
+    record Tile(int x,int y,int z,int width,int height) {}
+    final List<Tile> tiles;
+    private int minX=Integer.MAX_VALUE, minY=Integer.MAX_VALUE, minZ=Integer.MAX_VALUE;
+    private int maxX=Integer.MIN_VALUE, maxY=Integer.MIN_VALUE, maxZ=Integer.MIN_VALUE;
     private BlockFace preferredExit;
     final List<String> cells;
     final Map<String,String> originals;
@@ -19,6 +34,47 @@ final class Gate {
         this.id=id; this.worldId=worldId; this.owner=owner; this.networkKey=networkKey; this.networkDisplay=networkDisplay;
         this.plane=plane; this.cells=List.copyOf(cells); this.originals=Map.copyOf(originals);
         this.preferredExit=preferredExit;
+        interior=Set.copyOf(cells);
+        geometry=cells.stream().map(Gate::coords).toList();
+        int dx=plane.equals("X")?1:0, dz=1-dx;
+        for (int[] c : geometry) {
+            int x=c[0], y=c[1], z=c[2];
+            minX=Math.min(minX,x); minY=Math.min(minY,y); minZ=Math.min(minZ,z);
+            maxX=Math.max(maxX,x); maxY=Math.max(maxY,y); maxZ=Math.max(maxZ,z);
+            frameChunks.add(chunk(x,z));
+            for (int sign : new int[]{-1,1}) {
+                boundary.add(x+","+ (y+sign)+","+z);
+                boundary.add((x+sign*dx)+","+y+","+(z+sign*dz));
+                frameChunks.add(chunk(x+sign*dx,z+sign*dz));
+                for(int distance=1;distance<=2;distance++) arrivalChunks.add(chunk(x+sign*dz*distance,z+sign*dx*distance));
+            }
+        }
+        double centerX=geometry.stream().mapToDouble(c->c[0]+0.5).average().orElse(0);
+        double centerZ=geometry.stream().mapToDouble(c->c[2]+0.5).average().orElse(0);
+        arrivalOrder=geometry.stream().sorted(Comparator.<int[]>comparingInt(c->c[1]).thenComparingDouble(c->Math.pow(c[0]+0.5-centerX,2)+Math.pow(c[2]+0.5-centerZ,2))).toList();
+        tiles=makeTiles();
+        boundary.removeAll(interior);
+        arrivalChunks.addAll(frameChunks);
+    }
+    private List<Tile> makeTiles() {
+        var remaining=new HashSet<>(interior);
+        var result=new ArrayList<Tile>();
+        boolean alongX=plane.equals("X");
+        var sorted=geometry.stream().sorted(Comparator.<int[]>comparingInt(c->c[1]).thenComparingInt(c->alongX?c[0]:c[2])).toList();
+        for(int[] c:sorted){
+            int x=c[0],y=c[1],z=c[2];
+            if(!remaining.contains(x+","+y+","+z))continue;
+            int width=1;
+            while(remaining.contains((x+(alongX?width:0))+","+y+","+(z+(alongX?0:width))))width++;
+            int height=1;
+            rows:while(true){
+                for(int i=0;i<width;i++)if(!remaining.contains((x+(alongX?i:0))+","+(y+height)+","+(z+(alongX?0:i))))break rows;
+                height++;
+            }
+            result.add(new Tile(x,y,z,width,height));
+            for(int j=0;j<height;j++)for(int i=0;i<width;i++)remaining.remove((x+(alongX?i:0))+","+(y+j)+","+(z+(alongX?0:i)));
+        }
+        return List.copyOf(result);
     }
     BlockFace preferredExit(){return preferredExit;}
     void setPreferredExit(BlockFace face){preferredExit=face;}
@@ -44,7 +100,24 @@ final class Gate {
     static int[] coords(String s) {String[] p=s.split(",");return new int[]{Integer.parseInt(p[0]),Integer.parseInt(p[1]),Integer.parseInt(p[2])};}
     World world(){return Bukkit.getWorld(worldId);}
     Block block(String s){World w=world();if(w==null)return null;int[] c=coords(s);return w.getBlockAt(c[0],c[1],c[2]);}
-    boolean contains(Block b){return b.getWorld().getUID().equals(worldId)&&cells.contains(key(b));}
+    static long chunk(int x,int z){return ((long)(x >> 4) << 32) | ((z >> 4) & 0xffffffffL);}
+    static boolean loaded(World w,long chunk){return w.isChunkLoaded((int)(chunk >> 32),(int)chunk);}
+    boolean loaded(){World w=world();return w!=null && frameChunks.stream().allMatch(k -> loaded(w,k));}
+    boolean active(){return state==State.ACTIVE;}
+    boolean removing(){return state==State.RESTORING||state==State.RELEASING||state==State.CLEARING;}
+    boolean near(Location loc,double r){
+        return loc.getWorld()!=null && worldId.equals(loc.getWorld().getUID())
+                && loc.getX()>=minX-r && loc.getX()<=maxX+1+r && loc.getZ()>=minZ-r && loc.getZ()<=maxZ+1+r
+                && loc.getY()>=minY-r && loc.getY()<=maxY+1+r;
+    }
+    boolean overlapsProtectedVolume(org.bukkit.util.BoundingBox box){
+        if(box.getMinX()>=maxX+3.0 || box.getMaxX()<=minX-2.0 || box.getMinY()>=maxY+3.0 || box.getMaxY()<=minY-2.0
+                || box.getMinZ()>=maxZ+3.0 || box.getMaxZ()<=minZ-2.0)return false;
+        for(int[] c:geometry)if(box.getMinX()<c[0]+3.0 && box.getMaxX()>c[0]-2.0
+                && box.getMinY()<c[1]+3.0 && box.getMaxY()>c[1]-2.0 && box.getMinZ()<c[2]+3.0 && box.getMaxZ()>c[2]-2.0)return true;
+        return false;
+    }
+    boolean contains(Block b){return b.getWorld().getUID().equals(worldId)&&interior.contains(key(b));}
     Location arrival(){
         World w=world();
         if(w==null || cells.isEmpty())return null;
@@ -56,31 +129,25 @@ final class Gate {
                 : new BlockFace[]{preferredExit};
         // Search the bottom edge first: elevated gates should land on the
         // correct side one block below rather than select a high floating exit.
-        List<int[]> positions = new ArrayList<>();
-        for (String cell : cells) positions.add(coords(cell));
-        double centerX = positions.stream().mapToDouble(c -> c[0] + 0.5).average().orElse(0);
-        double centerZ = positions.stream().mapToDouble(c -> c[2] + 0.5).average().orElse(0);
-        positions.sort(Comparator.<int[]>comparingInt(c -> c[1])
-                .thenComparingDouble(c -> Math.pow(c[0] + 0.5 - centerX, 2)
-                        + Math.pow(c[2] + 0.5 - centerZ, 2)));
-
         for (BlockFace face : sides) {
             for (int drop = 0; drop <= 1; drop++) {
-                for (int[] c : positions) {
+                for (int[] c : arrivalOrder) {
                     Block portal = w.getBlockAt(c[0], c[1], c[2]);
                     for (int distance = 1; distance <= 2; distance++) {
                         Block feet = portal.getRelative(face, distance).getRelative(BlockFace.DOWN, drop);
                         Block head = feet.getRelative(BlockFace.UP);
                         Block floor = feet.getRelative(BlockFace.DOWN);
-                        if (!feet.getChunk().isLoaded() || !head.getChunk().isLoaded()
-                                || !floor.getChunk().isLoaded()) continue;
+                        if (feet.getY()<=w.getMinHeight() || head.getY()>=w.getMaxHeight()
+                                || !w.isChunkLoaded(feet.getX()>>4,feet.getZ()>>4)) continue;
+                        if (!w.getWorldBorder().isInside(feet.getLocation().add(.2,0,.2))
+                                || !w.getWorldBorder().isInside(feet.getLocation().add(.8,0,.8))) continue;
                         if (!isSafe(feet) || !isSafe(head) || !isSafeLandingFloor(floor)) continue;
                         if (contains(feet) || contains(head)) continue;
                         if (distance == 2) {
                             // Ensure the intervening block is not a wall. It may
                             // be the portal's own air interior at a lower elevation.
                             Block approach = portal.getRelative(face, 1).getRelative(BlockFace.DOWN, drop);
-                            if (!isSafe(approach) || !isSafe(approach.getRelative(BlockFace.UP))) continue;
+                            if (!w.isChunkLoaded(approach.getX()>>4,approach.getZ()>>4) || !isSafe(approach) || !isSafe(approach.getRelative(BlockFace.UP))) continue;
                         }
                         Location result = feet.getLocation().add(0.5, 0, 0.5);
                         result.setYaw(exitYaw(face));
@@ -94,10 +161,24 @@ final class Gate {
     private static boolean isSafeLandingFloor(Block block){
         Material type=block.getType();
         return type.isSolid() && !block.isLiquid() && !block.isEmpty()
-                && type!=Material.MAGMA_BLOCK && type!=Material.CACTUS;
+                && type!=Material.MAGMA_BLOCK && type!=Material.CACTUS
+                && !(block.getBlockData() instanceof org.bukkit.block.data.type.Campfire fire && fire.isLit())
+                && supportsStanding(block.getCollisionShape().getBoundingBoxes());
+    }
+    static boolean supportsStanding(Collection<org.bukkit.util.BoundingBox> shapes) {
+        boolean supported=false;
+        for (var box:shapes) {
+            if (box.getMinX()>=.8 || box.getMaxX()<=.2 || box.getMinZ()>=.8 || box.getMaxZ()<=.2) continue;
+            if (box.getMaxY()>1.0) return false;
+            if (box.getMaxY()>=.5 && box.getMinX()<=.5 && box.getMaxX()>=.5
+                    && box.getMinZ()<=.5 && box.getMaxZ()>=.5) supported=true;
+        }
+        return supported;
     }
     private static boolean isSafe(Block block){
-        if(!block.isPassable() || block.isLiquid())return false;
+        if(!block.isPassable() || block.isLiquid()
+                || block.getBlockData() instanceof org.bukkit.block.data.Waterlogged water && water.isWaterlogged()
+                || !block.getCollisionShape().getBoundingBoxes().isEmpty())return false;
         Material type=block.getType();
         return type!=Material.FIRE && type!=Material.SOUL_FIRE
                 && type!=Material.COBWEB && type!=Material.POWDER_SNOW

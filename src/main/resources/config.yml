@@ -1,13 +1,14 @@
 # Nexora configuration schema; managed by automatic migration.
 config-schema-version: 2
 activation:
+  # Legacy setting. Activation currently requires a named CLOCK.
   item: CLOCK
   activation-block: EMERALD_BLOCK
   minimum-activation-blocks: 2
   max-name-length: 32
 portal:
   # WATER retains classic real-water gates; EVENT_HORIZON uses air and the optional resource pack.
-  # Back up gates.db and your world before switching modes in this experimental build.
+  # Registered gates convert in either direction as their frame chunks become available.
   render-mode: EVENT_HORIZON
   # Animated event-horizon appearance (only applies to EVENT_HORIZON mode).
   # Available textures:
@@ -23,12 +24,9 @@ portal:
   # Existing config.yml files: add this option manually; omitted means CRYSTAL_SPRING.
   texture: CRYSTAL_SPRING
   max-interior-blocks: 225
+  # Reserved. Only vertical frames are supported.
   allow-horizontal: false
   restore-interior-on-removal: true
-  visual-water-overlay:
-    # Disabled by default: experimental glass strip did not blend with water.
-    # This uses non-persistent BlockDisplay entities and does not affect teleportation.
-    enabled: false
   experimental-water-frame:
     # DEV EXPERIMENT ONLY. Client sees water where the solid top frame actually is.
     # This can cause movement rubber-banding and prevent normal mining/interaction.
@@ -52,6 +50,7 @@ teleportation:
   cooldown-seconds: 3
   allow-cross-world: true
 
+# Restart Paper after changing resource-pack.enabled, hosting settings or the pack ZIP.
 # Default resource-pack delivery uses the configured HTTPS public URL.
 # Integrated HTTP hosting may remain enabled for an HTTPS reverse proxy.
 resource-pack:

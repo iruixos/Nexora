@@ -24,6 +24,7 @@ import java.util.concurrent.Executors;
  * Never exposes arbitrary files or a directory listing.
  */
 final class NexoraResourcePack {
+    static final java.util.UUID PACK_ID=java.util.UUID.fromString("dac80b2b-eacb-4529-8498-5a59d9fbe42c");
     private static final String PACK_NAME = "Nexora-Resources.zip";
     private static final String LEGACY_PACK_NAME = "Nexora-EventHorizon-Pack.zip";
     private final JavaPlugin plugin;
@@ -182,7 +183,10 @@ final class NexoraResourcePack {
         boolean required = plugin.getConfig().getBoolean("resource-pack.delivery.required", false);
         String url = autoUrl ? autoUrlFor(player) : publicUrl;
         if (url == null) return;
-        player.setResourcePack(url, sha1.clone(), prompt, required);
+        var pack=net.kyori.adventure.resource.ResourcePackInfo.resourcePackInfo(PACK_ID,URI.create(url),HexFormat.of().formatHex(sha1));
+        var request=net.kyori.adventure.resource.ResourcePackRequest.resourcePackRequest()
+                .packs(pack).replace(false).required(required).prompt(net.kyori.adventure.text.Component.text(prompt)).build();
+        player.sendResourcePacks(request);
     }
 
     /** Derive a client-visible HTTP hostname from the hostname used to join Minecraft.
