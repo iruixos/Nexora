@@ -12,6 +12,8 @@ A standalone, server-side portal-network plugin for **Minecraft Paper 26.3**, wi
 
 ---
 
+![Nexora Gate Example](assets/example-gate.jpg)
+
 ## Overview
 
 Nexora allows players to build and connect portals directly in their Minecraft worlds. Construct an enclosed vertical frame, incorporate the configured activation blocks, and activate it with a **renamed clock**. Gates sharing a name form a persistent network, allowing players to travel between locations and, when enabled, between worlds.
