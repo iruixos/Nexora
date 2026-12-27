@@ -12,6 +12,7 @@ import org.bukkit.scheduler.BukkitTask;
 /** All world, sound and particle calls occur on the primary server thread. */
 final class PortalEffects {
   private final NexoraPlugin plugin;
+  private final SuperintendentEffects preferences;
   private final Supplier<List<Gate>> gates;
   private YamlConfiguration config;
   private BukkitTask ambientTask;
@@ -19,6 +20,7 @@ final class PortalEffects {
 
   PortalEffects(NexoraPlugin plugin, Supplier<List<Gate>> gates) {
     this.plugin = plugin;
+    this.preferences = new SuperintendentEffects(plugin.getLogger());
     this.gates = gates;
   }
 
@@ -75,10 +77,7 @@ final class PortalEffects {
     Particle type = particle("ambient.particle", Particle.ENCHANT);
     int count = Math.max(0, Math.min(30, config.getInt("ambient.particles-per-cycle", 4)));
     double range = Math.max(1, Math.min(128, config.getDouble("ambient.player-range", 24)));
-    Predicate<UUID> audience =
-        plugin.getServer().getPluginManager().isPluginEnabled("Superintendent")
-            ? SuperintendentEffects.audience(plugin.getServer())
-            : null;
+    Predicate<UUID> audience = preferences.audience(plugin.getServer());
     for (Gate gate : gates.get()) {
       World world = gate.world();
       if (world == null || gate.cells.isEmpty()) continue;

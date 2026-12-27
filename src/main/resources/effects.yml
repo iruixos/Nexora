@@ -1,4 +1,4 @@
-# Nexora 1.1.0 — server-side visual and audio effects.
+# Nexora server-side particle and sound effects.
 # Changes to this file take effect with /nexora reload.
 ambient:
   enabled: true

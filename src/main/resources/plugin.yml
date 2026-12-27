@@ -1,5 +1,5 @@
 name: Nexora
-version: '1.3.5-dev.5'
+version: '${project.version}'
 main: com.iruixos.nexora.NexoraPlugin
 api-version: '26.4.1'
 author: iruixos
