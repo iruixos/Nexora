@@ -1,7 +1,8 @@
 package com.iruixos.nexora;
 
+import static com.iruixos.nexora.GateRegistry.normalized;
+
 import java.sql.SQLException;
-import java.text.Normalizer;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
@@ -28,9 +29,7 @@ public final class NexoraPlugin extends JavaPlugin
   private GateStore store;
   private PortalEffects effects;
   private Gate.Mode mode;
-  private final Map<String, GateStore.Network> networks = new HashMap<>();
-  private final Map<String, NavigableMap<String, Gate>> members = new HashMap<>();
-  private final GateIndex index = new GateIndex();
+  private GateRegistry registry;
   private final TravelChunks travelChunks = new TravelChunks(this);
   private final Map<UUID, UUID> pendingTravel = new HashMap<>();
   private org.bukkit.plugin.Plugin mamPlugin;
@@ -42,7 +41,7 @@ public final class NexoraPlugin extends JavaPlugin
 
   Collection<Gate> nearbyGates(Location at, double range) {
     var candidates =
-        index.inBounds(
+        registry.index.inBounds(
             at.getWorld().getUID(),
             at.getX() - range,
             at.getZ() - range,
@@ -66,22 +65,21 @@ public final class NexoraPlugin extends JavaPlugin
   }
 
   public boolean isGateInterior(Block block) {
-    return !Bukkit.isPrimaryThread() || store == null || index.interior(block) != null;
+    return !Bukkit.isPrimaryThread() || store == null || registry.index.interior(block) != null;
   }
 
   public boolean isGateFrame(Block block) {
-    return !Bukkit.isPrimaryThread() || store == null || !index.frames(block).isEmpty();
+    return !Bukkit.isPrimaryThread() || store == null || !registry.index.frames(block).isEmpty();
   }
 
   // Per-player, client-only preview. Never modifies the server world.
   private final Map<UUID, Set<Location>> waterPreview = new HashMap<>();
-  private final Map<UUID, Gate> gates = new LinkedHashMap<>();
 
   public boolean hasRegisteredGates(org.bukkit.World world, org.bukkit.util.BoundingBox box) {
     if (!Bukkit.isPrimaryThread() || store == null) return true;
     // Original public contract pads each cell by two blocks on every side.
     var nearby =
-        index.inBounds(
+        registry.index.inBounds(
             world.getUID(),
             box.getMinX() - 3,
             box.getMinZ() - 3,
@@ -166,8 +164,7 @@ public final class NexoraPlugin extends JavaPlugin
     try {
       mode = configuredMode();
       store = new GateStore(getDataFolder().toPath().resolve("gates.db"));
-      for (var n : store.networks()) networks.put(n.key(), n);
-      for (Gate g : store.load()) register(g);
+      registry = store.registry;
     } catch (Exception e) {
       getLogger().severe("Could not load portal database: " + e.getMessage());
       getServer().getPluginManager().disablePlugin(this);
@@ -199,7 +196,7 @@ public final class NexoraPlugin extends JavaPlugin
     Objects.requireNonNull(getCommand("nexora")).setExecutor(this);
     Objects.requireNonNull(getCommand("nexora")).setTabCompleter(this);
     logStartupBanner();
-    getLogger().info("Loaded " + gates.size() + " portals");
+    getLogger().info("Loaded " + registry.gates.size() + " portals");
   }
 
   @EventHandler
@@ -314,7 +311,7 @@ public final class NexoraPlugin extends JavaPlugin
         "§7Enabled: §f"
             + getConfig().getBoolean("portal.experimental-water-frame.enabled", false)
             + " §7Registered gates: §f"
-            + gates.size());
+            + registry.gates.size());
     for (String line : waterFrame.debugLines()) sender.sendMessage("§7" + line);
     if (sender instanceof Player player) {
       Gate gate = targetedGate(player);
@@ -344,53 +341,20 @@ public final class NexoraPlugin extends JavaPlugin
         store.close();
       } catch (SQLException e) {
         getLogger().warning(e.getMessage());
+      } finally {
+        store = null;
+        registry = null;
       }
-  }
-
-  private void register(Gate gate) {
-    index.add(gate);
-    gates.put(gate.id, gate);
-    members
-        .computeIfAbsent(gate.networkKey, ignored -> new TreeMap<>())
-        .put(gate.id.toString(), gate);
-  }
-
-  private void unregister(Gate gate) {
-    gates.remove(gate.id);
-    index.remove(gate);
-    var list = members.get(gate.networkKey);
-    if (list != null) {
-      list.remove(gate.id.toString());
-      if (list.isEmpty()) {
-        members.remove(gate.networkKey);
-        networks.remove(gate.networkKey);
-      }
-    }
   }
 
   private Collection<Gate> activeGates() {
-    return gates.values().stream().filter(Gate::active).toList();
+    return registry.gates.values().stream().filter(Gate::active).toList();
   }
 
   static String clockName(Component component) {
     String text = PlainTextComponentSerializer.plainText().serialize(component);
     // Some existing clocks store legacy formatting characters directly in their text.
     return LEGACY_NAME_FORMAT.matcher(text).replaceAll("").strip();
-  }
-
-  private String normalized(String name) {
-    return Normalizer.normalize(name.strip(), Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
-  }
-
-  private Collection<Gate> networkGates(String key) {
-    var list = members.get(key);
-    return list == null ? List.of() : list.values();
-  }
-
-  private void changeRouting(String key, String mode) throws SQLException {
-    store.updateRouting(key, mode);
-    var old = networks.get(key);
-    networks.put(key, new GateStore.Network(key, old.display(), old.owner(), mode));
   }
 
   private String canonicalRouting(String s) {
@@ -451,7 +415,7 @@ public final class NexoraPlugin extends JavaPlugin
         return;
       }
     try {
-      GateStore.Network net = networks.get(key);
+      GateStore.Network net = registry.networks.get(key);
       if (net != null) {
         if (getConfig().getBoolean("networks.require-authorization-to-join", true)
             && !net.owner().equals(p.getUniqueId())
@@ -459,7 +423,7 @@ public final class NexoraPlugin extends JavaPlugin
           p.sendMessage("§cYou are not authorized to join this network.");
           return;
         }
-        if (net.routing().equals("PAIR") && networkGates(key).size() >= 2) {
+        if (net.routing().equals("PAIR") && registry.networkGates(key).size() >= 2) {
           p.sendMessage("§cThis paired network already has two gates.");
           return;
         }
@@ -483,7 +447,7 @@ public final class NexoraPlugin extends JavaPlugin
               originals,
               null);
       for (Cell c : gate.boundary)
-        if (index.interior(gate.worldId, c) != null) {
+        if (registry.index.interior(gate.worldId, c) != null) {
           p.sendMessage("§cThis frame intersects an existing gate.");
           return;
         }
@@ -504,8 +468,6 @@ public final class NexoraPlugin extends JavaPlugin
                   canonicalRouting(getConfig().getString("networks.default-routing", "PAIR")))
               : null;
       store.create(created, gate);
-      if (created != null) networks.put(key, created);
-      register(gate);
       validateGateIfLoaded(gate);
       if (!gate.active()) {
         p.sendMessage(
@@ -530,7 +492,7 @@ public final class NexoraPlugin extends JavaPlugin
   @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
   public void onMove(PlayerMoveEvent e) {
     if (e.getTo() == null || !e.hasChangedBlock()) return;
-    Gate source = index.interior(e.getTo());
+    Gate source = registry.index.interior(e.getTo());
     if (source == null || !source.active()) return;
     Player p = e.getPlayer();
     if (!p.hasPermission("nexora.use") || pendingTravel.containsKey(p.getUniqueId())) return;
@@ -538,9 +500,9 @@ public final class NexoraPlugin extends JavaPlugin
     if (horizonMode() ? !type.isAir() : type != Material.WATER) return;
     long now = System.currentTimeMillis();
     if (cooldowns.getOrDefault(p.getUniqueId(), 0L) > now) return;
-    var network = networks.get(source.networkKey);
+    var network = registry.networks.get(source.networkKey);
     if (network == null) return;
-    var ordered = members.get(source.networkKey);
+    var ordered = registry.members.get(source.networkKey);
     Gate target = null;
     int count = 0;
     for (Gate candidate : ordered.values()) {
@@ -607,9 +569,9 @@ public final class NexoraPlugin extends JavaPlugin
           || player.isDead()
           || !player.hasPermission("nexora.use")
           || !source.contains(player.getLocation().getBlock())
-          || gates.get(source.id) != source
+          || registry.gates.get(source.id) != source
           || !source.active()
-          || gates.get(target.id) != target
+          || registry.gates.get(target.id) != target
           || target.removing()) {
         pendingTravel.remove(playerId, request);
         return;
@@ -669,7 +631,7 @@ public final class NexoraPlugin extends JavaPlugin
   @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
   public void onBreak(BlockBreakEvent e) {
     Block b = e.getBlock();
-    Gate inside = index.interior(b);
+    Gate inside = registry.index.interior(b);
     if (inside != null) {
       boolean mayRepair =
           !inside.active()
@@ -684,7 +646,7 @@ public final class NexoraPlugin extends JavaPlugin
       }
       return;
     }
-    Set<Gate> affected = index.frames(b);
+    Set<Gate> affected = registry.index.frames(b);
     if (affected.isEmpty()) return;
     Player player = e.getPlayer();
     if (!player.hasPermission("nexora.admin")
@@ -706,7 +668,7 @@ public final class NexoraPlugin extends JavaPlugin
               if (!b.getWorld().isChunkLoaded(b.getX() >> 4, b.getZ() >> 4)
                   || b.getType().isSolid()) return;
               for (Gate gate : original)
-                if (gates.containsKey(gate.id))
+                if (registry.gates.containsKey(gate.id))
                   try {
                     requestRemoval(gate, Gate.State.CLEARING);
                   } catch (SQLException ex) {
@@ -736,14 +698,14 @@ public final class NexoraPlugin extends JavaPlugin
   }
 
   private void validateLoadedGates() {
-    for (Gate gate : List.copyOf(gates.values())) validateGateIfLoaded(gate);
+    for (Gate gate : List.copyOf(registry.gates.values())) validateGateIfLoaded(gate);
     long now = System.currentTimeMillis();
     cooldowns.values().removeIf(until -> until <= now);
     horizon.sync(activeGates());
   }
 
   private void validateGateIfLoaded(Gate gate) {
-    if (gates.get(gate.id) != gate || !gate.loaded()) return;
+    if (registry.gates.get(gate.id) != gate || !gate.loaded()) return;
     try {
       if (gate.removing()) {
         finishRemoval(gate);
@@ -796,7 +758,6 @@ public final class NexoraPlugin extends JavaPlugin
       } else if (gate.state == Gate.State.CLEARING) block.setType(Material.AIR, false);
     }
     store.retire(gate);
-    unregister(gate);
     waterFrame.remove(gate.id);
     horizon.remove(gate.id);
     effects.deactivation(gate);
@@ -824,17 +785,17 @@ public final class NexoraPlugin extends JavaPlugin
 
   private Gate targetedGate(Player player) {
     Location eye = player.getEyeLocation();
-    return index.target(eye.getWorld().getUID(), eye.toVector(), eye.getDirection());
+    return registry.index.target(eye.getWorld().getUID(), eye.toVector(), eye.getDirection());
   }
 
   private Gate resolveGate(String identifier) {
     try {
-      Gate exact = gates.get(UUID.fromString(identifier));
+      Gate exact = registry.gates.get(UUID.fromString(identifier));
       if (exact != null) return exact;
     } catch (IllegalArgumentException ignored) {
     }
     List<Gate> matches =
-        gates.values().stream()
+        registry.gates.values().stream()
             .filter(g -> g.id.toString().startsWith(identifier.toLowerCase(Locale.ROOT)))
             .toList();
     if (matches.size() != 1)
@@ -850,7 +811,7 @@ public final class NexoraPlugin extends JavaPlugin
     if (args.length > explicitNameStart) {
       String key =
           normalized(String.join(" ", Arrays.copyOfRange(args, explicitNameStart, args.length)));
-      return networks.get(key);
+      return registry.networks.get(key);
     }
     if (!(sender instanceof Player player)) {
       sender.sendMessage("§cConsole usage requires a network name.");
@@ -861,7 +822,7 @@ public final class NexoraPlugin extends JavaPlugin
       sender.sendMessage("§eLook at a gate within 12 blocks or specify a network name.");
       return null;
     }
-    return networks.get(gate.networkKey);
+    return registry.networks.get(gate.networkKey);
   }
 
   private boolean mayManageNetwork(CommandSender sender, GateStore.Network net) {
@@ -883,20 +844,20 @@ public final class NexoraPlugin extends JavaPlugin
           return;
         }
         Set<String> keys = new TreeSet<>();
-        for (var net : networks.values())
+        for (var net : registry.networks.values())
           if (sender.hasPermission("nexora.admin")
               || (sender instanceof Player p && net.owner().equals(p.getUniqueId())))
             keys.add(net.key());
         sender.sendMessage("§bAccessible networks: §f" + keys.size());
         for (String key : keys) {
-          GateStore.Network net = networks.get(key);
+          GateStore.Network net = registry.networks.get(key);
           sender.sendMessage(
               "§7- §f"
                   + net.display()
                   + " §7["
                   + net.routing()
                   + ", "
-                  + networkGates(key).size()
+                  + registry.networkGates(key).size()
                   + " gates]");
         }
       }
@@ -912,7 +873,10 @@ public final class NexoraPlugin extends JavaPlugin
         }
         sender.sendMessage("§bNexora network: §f" + net.display());
         sender.sendMessage(
-            "§7Routing: §f" + net.routing() + " §7| Gates: §f" + networkGates(net.key()).size());
+            "§7Routing: §f"
+                + net.routing()
+                + " §7| Gates: §f"
+                + registry.networkGates(net.key()).size());
         sender.sendMessage("§7Owner UUID: §f" + net.owner());
       }
       case "routing" -> {
@@ -935,12 +899,12 @@ public final class NexoraPlugin extends JavaPlugin
           sender.sendMessage("§cOnly the network owner or an administrator can change routing.");
           return;
         }
-        if (mode.equals("PAIR") && networkGates(net.key()).size() > 2) {
+        if (mode.equals("PAIR") && registry.networkGates(net.key()).size() > 2) {
           sender.sendMessage(
               "§cCannot enable PAIR: this network has more than two gates. Remove extra gates first.");
           return;
         }
-        changeRouting(net.key(), mode);
+        store.updateRouting(net.key(), mode);
         sender.sendMessage("§aNetwork §f" + net.display() + " §arouting set to §f" + mode + "§a.");
       }
       default -> sender.sendMessage("§cUsage: /nexora network <info|list|routing>");
@@ -990,7 +954,6 @@ public final class NexoraPlugin extends JavaPlugin
       }
     }
     store.updateExit(gate.id, face);
-    gate.setPreferredExit(face);
     sender.sendMessage(
         face == null
             ? "§aGate exit reset to automatic selection."
@@ -1139,8 +1102,9 @@ public final class NexoraPlugin extends JavaPlugin
             sender.sendMessage("§cNo permission.");
             return true;
           }
-          sender.sendMessage("§bRegistered gates: " + gates.size());
-          gates
+          sender.sendMessage("§bRegistered gates: " + registry.gates.size());
+          registry
+              .gates
               .values()
               .forEach(
                   g ->
@@ -1203,7 +1167,7 @@ public final class NexoraPlugin extends JavaPlugin
                   ? Gate.State.RESTORING
                   : Gate.State.RELEASING);
           sender.sendMessage(
-              gates.containsKey(g.id)
+              registry.gates.containsKey(g.id)
                   ? "§eRemoval queued until the gate chunks are loaded."
                   : "§aGate removed.");
         }
@@ -1219,15 +1183,15 @@ public final class NexoraPlugin extends JavaPlugin
             return true;
           }
           String key = normalized(args[1]);
-          if (networks.get(key) == null) {
+          if (registry.networks.get(key) == null) {
             sender.sendMessage("§cNetwork not found.");
             return true;
           }
-          if (mode.equals("PAIR") && networkGates(key).size() > 2) {
+          if (mode.equals("PAIR") && registry.networkGates(key).size() > 2) {
             sender.sendMessage("§cRemove extra gates before enabling PAIR.");
             return true;
           }
-          changeRouting(key, mode);
+          store.updateRouting(key, mode);
           sender.sendMessage("§aRouting updated to " + mode);
         }
         case "doctor" -> {
@@ -1237,9 +1201,9 @@ public final class NexoraPlugin extends JavaPlugin
           }
           Collection<Gate> selected =
               args.length > 1
-                  ? networkGates(
+                  ? registry.networkGates(
                       normalized(String.join(" ", Arrays.copyOfRange(args, 1, args.length))))
-                  : gates.values();
+                  : registry.gates.values();
           sender.sendMessage(
               "§bNexora diagnostics: " + selected.size() + " gates, configured mode " + mode);
           for (Gate g : selected)
@@ -1340,7 +1304,7 @@ public final class NexoraPlugin extends JavaPlugin
     if (args.length == 2
         && args[0].equalsIgnoreCase("remove")
         && sender.hasPermission("nexora.admin"))
-      return gates.values().stream()
+      return registry.gates.values().stream()
           .map(g -> g.id.toString().substring(0, 8))
           .filter(id -> id.startsWith(args[1].toLowerCase(Locale.ROOT)))
           .toList();

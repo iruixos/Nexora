@@ -15,13 +15,19 @@ final class GateIndex {
 
   private final Map<UUID, Grid> worlds = new HashMap<>();
 
-  void add(Gate gate) {
-    Grid grid = worlds.computeIfAbsent(gate.worldId, ignored -> new Grid());
+  void checkAvailable(Gate gate) {
+    Grid grid = worlds.get(gate.worldId);
+    if (grid == null) return;
     if (gate.cells.stream()
             .anyMatch(c -> grid.interiors.containsKey(c) || grid.frames.containsKey(c))
         || gate.boundary.stream().anyMatch(grid.interiors::containsKey)) {
       throw new IllegalArgumentException("Overlapping portal interior for gate " + gate.id);
     }
+  }
+
+  void add(Gate gate) {
+    Grid grid = worlds.computeIfAbsent(gate.worldId, ignored -> new Grid());
+    checkAvailable(gate);
     for (Cell cell : gate.cells) grid.interiors.put(cell, gate);
     for (Cell cell : gate.boundary)
       grid.frames.computeIfAbsent(cell, ignored -> new LinkedHashSet<>()).add(gate);

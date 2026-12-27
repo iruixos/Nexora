@@ -94,6 +94,7 @@ final class Gate {
     }
     if ((dx == 1 && minZ != maxZ) || (dx == 0 && minX != maxX))
       throw new IllegalArgumentException("Gate spans multiple planes");
+    checkConnected(dx, dz);
     centerY = cells.stream().mapToDouble(c -> c.y() + .5).average().orElseThrow();
     centerX = cells.stream().mapToDouble(c -> c.x() + 0.5).average().orElseThrow();
     centerZ = cells.stream().mapToDouble(c -> c.z() + 0.5).average().orElseThrow();
@@ -109,6 +110,23 @@ final class Gate {
     tiles = makeTiles();
     boundary.removeAll(interior);
     arrivalChunks.addAll(frameChunks);
+  }
+
+  // Every legitimately detected gate is one connected vertical flood fill.
+  private void checkConnected(int dx, int dz) {
+    Set<Cell> unseen = new HashSet<>(interior);
+    ArrayDeque<Cell> queue = new ArrayDeque<>();
+    queue.add(cells.getFirst());
+    unseen.remove(cells.getFirst());
+    while (!queue.isEmpty()) {
+      Cell c = queue.removeFirst();
+      for (int sign = -1; sign <= 1; sign += 2) {
+        Cell side = c.offset(sign * dx, 0, sign * dz), vertical = c.offset(0, sign, 0);
+        if (unseen.remove(side)) queue.add(side);
+        if (unseen.remove(vertical)) queue.add(vertical);
+      }
+    }
+    if (!unseen.isEmpty()) throw new IllegalArgumentException("Disconnected gate cells");
   }
 
   private List<Tile> makeTiles() {
