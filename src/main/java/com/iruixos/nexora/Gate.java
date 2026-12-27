@@ -36,7 +36,18 @@ final class Gate {
   final double centerX, centerY, centerZ;
   final List<Cell> arrivalOrder;
 
-  record Tile(int x, int y, int z, int width, int height) {}
+  record Tile(int x, int y, int z, int width, int height) {
+    // A padded rectangular tile covers precisely the union of its padded cells.
+    org.bukkit.util.BoundingBox protectionBounds(String plane) {
+      return new org.bukkit.util.BoundingBox(
+          x - 1,
+          y - 1,
+          z - 1,
+          x + (plane.equals("X") ? width : 1) + 1,
+          y + height + 1,
+          z + (plane.equals("Z") ? width : 1) + 1);
+    }
+  }
 
   final List<Tile> tiles;
   private int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;

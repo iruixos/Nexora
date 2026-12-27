@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.*;
 import org.bukkit.block.BlockFace;
+import org.bukkit.util.BoundingBox;
 import org.bukkit.util.Vector;
 import org.junit.jupiter.api.Test;
 
@@ -79,5 +80,49 @@ final class GateIndexTest {
         List.of("0,1,2,3", "0,1", "0,1,", "0,1,2,", "00,0,0", "2147483647,0,0", "0,2048,0"))
       assertThrows(IllegalArgumentException.class, () -> Cell.parse(invalid), invalid);
     assertEquals(Gate.chunk(-16, -1), Cell.parse("-16,70,-1").chunk());
+  }
+
+  @Test
+  void tiledProtectionMatchesEveryPaddedCellIncludingAroundCutouts() {
+    for (String plane : List.of("X", "Z")) {
+      var originals = new LinkedHashMap<Cell, String>();
+      for (int h = 0; h < 7; h++)
+        for (int w = 0; w < 8; w++) {
+          if (h >= 2 && w >= 3 && w <= 6) continue;
+          var cell =
+              new Cell(
+                  -18 + (plane.equals("X") ? w : 0), 60 + h, -20 + (plane.equals("Z") ? w : 0));
+          originals.put(cell, "minecraft:air");
+        }
+      var gate =
+          new Gate(
+              UUID.randomUUID(),
+              world,
+              UUID.randomUUID(),
+              "test",
+              "Test",
+              plane,
+              List.copyOf(originals.keySet()),
+              originals,
+              null);
+      var tiles = gate.tiles.stream().map(t -> t.protectionBounds(plane)).toList();
+      assertEquals(3, tiles.size());
+      var blocks =
+          gate.cells.stream()
+              .map(
+                  c ->
+                      new BoundingBox(
+                          c.x() - 1, c.y() - 1, c.z() - 1, c.x() + 2, c.y() + 2, c.z() + 2))
+              .toList();
+      for (int x = -21; x <= -8; x++)
+        for (int z = -23; z <= -10; z++)
+          for (int y = 57; y <= 69; y++) {
+            var box = new BoundingBox(x, y, z, x + 1, y + 1, z + 1);
+            assertEquals(
+                blocks.stream().anyMatch(box::overlaps),
+                tiles.stream().anyMatch(box::overlaps),
+                box::toString);
+          }
+    }
   }
 }

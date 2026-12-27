@@ -66,6 +66,11 @@ public final class NexoraPlugin extends JavaPlugin implements Listener {
 
   @Override
   public void reloadConfig() {
+    // JavaPlugin.getConfig() can dispatch here before onEnable.
+    if (effects == null) {
+      super.reloadConfig();
+      return;
+    }
     ConfigFiles next = ConfigFiles.read(this);
     effects.configure(next.effects());
     files = next;
@@ -103,7 +108,7 @@ public final class NexoraPlugin extends JavaPlugin implements Listener {
     return false;
   }
 
-  private boolean mamProtected(Block block) {
+  private boolean mamProtected(World world, Gate gate) {
     var mam = Bukkit.getPluginManager().getPlugin("MarkAndMantle");
     if (mam == null) return false;
     if (!mam.isEnabled()) return true;
@@ -115,29 +120,22 @@ public final class NexoraPlugin extends JavaPlugin implements Listener {
             mam.getClass()
                 .getMethod("hasProtectedBlocks", World.class, org.bukkit.util.BoundingBox.class);
       }
-      return mamMethod == null
-          || (boolean)
-              mamMethod.invoke(
-                  mam,
-                  block.getWorld(),
-                  new org.bukkit.util.BoundingBox(
-                      block.getX() - 1,
-                      block.getY() - 1,
-                      block.getZ() - 1,
-                      block.getX() + 2,
-                      block.getY() + 2,
-                      block.getZ() + 2));
+      if (mamMethod == null) return true;
+      for (Gate.Tile tile : gate.tiles) {
+        if ((boolean) mamMethod.invoke(mam, world, tile.protectionBounds(gate.plane))) return true;
+      }
+      return false;
     } catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
       return true;
     }
   }
 
-  private boolean mayActivate(Player player, Block block) {
-    if (mamProtected(block)) return false;
+  private boolean mayActivate(Player player, Gate gate, List<Block> interior) {
+    if (mamProtected(interior.getFirst().getWorld(), gate)) return false;
     var wg = getServer().getPluginManager().getPlugin("WorldGuard");
     if (wg == null) return true;
     try {
-      return wg.isEnabled() && RegionProtection.mayModify(player, block);
+      return wg.isEnabled() && RegionProtection.mayModify(player, interior);
     } catch (RuntimeException | LinkageError error) {
       getLogger().warning("WorldGuard query unavailable: " + error.getMessage());
       return false;
@@ -362,6 +360,8 @@ public final class NexoraPlugin extends JavaPlugin implements Listener {
     if (waterFrame != null) waterFrame.clear();
     if (horizon != null) horizon.clear();
     if (effects != null) effects.stop();
+    effects = null;
+    files = null;
     if (store != null)
       try {
         store.close();
@@ -424,11 +424,6 @@ public final class NexoraPlugin extends JavaPlugin implements Listener {
         p.sendMessage("§cThis frame intersects an existing gate.");
         return;
       }
-    for (Block b : frame.interior())
-      if (!mayActivate(p, b)) {
-        p.sendMessage("§cPortal creation is blocked by region or infrastructure protection.");
-        return;
-      }
     try {
       GateStore.Network net = registry.networks.get(key);
       if (net != null) {
@@ -471,6 +466,10 @@ public final class NexoraPlugin extends JavaPlugin implements Listener {
       if (!gate.clearlyOnOneSide(p.getLocation())) {
         p.sendMessage(
             "§eStand clearly on the side of the gate where arriving players should exit, then activate it again.");
+        return;
+      }
+      if (!mayActivate(p, gate, frame.interior())) {
+        p.sendMessage("§cPortal creation is blocked by region or infrastructure protection.");
         return;
       }
       gate.setPreferredExit(gate.sideFrom(p.getLocation()));
