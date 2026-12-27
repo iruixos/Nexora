@@ -50,6 +50,10 @@ record ConfigFiles(
   }
 
   static void checkTypes(YamlConfiguration file, YamlConfiguration defaults) {
+    // A truncated file is valid YAML. Treating it as a legacy installation could
+    // change existing event horizons into real water or silently discard custom effects.
+    if (file.getKeys(false).stream().noneMatch(key -> defaults.contains(key, true)))
+      throw new IllegalArgumentException("No recognized configuration sections");
     for (String path : defaults.getKeys(true)) {
       if (!file.contains(path, true)) continue;
       Object value = file.get(path);

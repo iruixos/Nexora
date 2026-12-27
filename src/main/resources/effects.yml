@@ -5,7 +5,7 @@ ambient:
   particle: ENCHANT
   interval-ticks: 20
   particles-per-cycle: 4
-  player-range: 24
+  player-range: 24.0
 
 activation:
   particles:

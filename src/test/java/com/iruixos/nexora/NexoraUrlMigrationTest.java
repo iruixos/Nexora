@@ -218,6 +218,9 @@ final class NexoraUrlMigrationTest {
   @ParameterizedTest
   @ValueSource(
       strings = {
+        "",
+        "# truncated config",
+        "unrelated: 1",
         "networks: false",
         "activation:\n  minimum-activation-blocks: -1",
         "config-schema-version: '3'",
@@ -253,5 +256,27 @@ final class NexoraUrlMigrationTest {
     old.save(configFile().toFile());
     migrate();
     assertFalse(readConfig().getBoolean(enabled));
+  }
+
+  @Test
+  void fractionalRadiiFromOlderInstallationsRemainValid() throws Exception {
+    var config = oldConfig();
+    config.set("resource-pack.fallback.view-distance", 39.5);
+    config.save(configFile().toFile());
+    migrate();
+    assertEquals(39.5, readConfig().getDouble("resource-pack.fallback.view-distance"));
+    try (var stream = getClass().getResourceAsStream("/effects.yml")) {
+      var defaults =
+          YamlConfiguration.loadConfiguration(
+              new InputStreamReader(stream, StandardCharsets.UTF_8));
+      var effects = new YamlConfiguration();
+      assertThrows(IllegalArgumentException.class, () -> ConfigFiles.checkTypes(effects, defaults));
+      for (Number range : List.of(24, 24.5)) {
+        effects.set("ambient.player-range", range);
+        assertDoesNotThrow(() -> ConfigFiles.checkTypes(effects, defaults));
+      }
+      effects.set("ambient.player-range", Double.POSITIVE_INFINITY);
+      assertThrows(IllegalArgumentException.class, () -> ConfigFiles.checkTypes(effects, defaults));
+    }
   }
 }

@@ -73,4 +73,4 @@ resource-pack:
   fallback:
     mode: LEGACY # LEGACY or NONE
     timeout-seconds: 20
-    view-distance: 48
+    view-distance: 48.0
