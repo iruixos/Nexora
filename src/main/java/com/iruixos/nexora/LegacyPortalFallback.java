@@ -1,9 +1,12 @@
 package com.iruixos.nexora;
 
+import io.papermc.paper.event.packet.PlayerChunkLoadEvent;
+import io.papermc.paper.event.packet.PlayerChunkUnloadEvent;
+import io.papermc.paper.math.Position;
 import java.util.*;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
-import org.bukkit.block.Block;
+import org.bukkit.World;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
@@ -14,8 +17,6 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerResourcePackStatusEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
-import org.bukkit.event.world.ChunkLoadEvent;
-import org.bukkit.event.world.ChunkUnloadEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
 /**
@@ -34,7 +35,7 @@ final class LegacyPortalFallback implements Listener {
   private final EventHorizonRenderer horizon;
   private final Map<UUID, Boolean> hiddenState = new HashMap<>();
   private final Map<UUID, State> states = new HashMap<>();
-  private final Map<UUID, Set<org.bukkit.Location>> spoofed = new HashMap<>();
+  private final Map<UUID, Set<Cell>> spoofed = new HashMap<>();
   private final Set<UUID> dirty = new HashSet<>();
   private int cycle = 0;
   private final BlockData water = Bukkit.createBlockData(Material.WATER);
@@ -66,7 +67,7 @@ final class LegacyPortalFallback implements Listener {
         .runTaskLater(
             plugin,
             () -> {
-              if (!player.isOnline()) return;
+              if (!player.isOnline() || Bukkit.getPlayer(player.getUniqueId()) != player) return;
               if (states.get(player.getUniqueId()) == State.PENDING) {
                 states.put(player.getUniqueId(), State.FALLBACK);
                 dirty.add(player.getUniqueId());
@@ -77,7 +78,8 @@ final class LegacyPortalFallback implements Listener {
         .runTaskLater(
             plugin,
             () -> {
-              if (player.isOnline()) dirty.add(player.getUniqueId());
+              if (player.isOnline() && Bukkit.getPlayer(player.getUniqueId()) == player)
+                dirty.add(player.getUniqueId());
             },
             5L);
   }
@@ -125,39 +127,28 @@ final class LegacyPortalFallback implements Listener {
   }
 
   @EventHandler
-  public void onChunkLoad(ChunkLoadEvent event) {
-    // A chunk reload invalidates all previous client-side block appearances.
-    // Reconcile only players in the same world and close to this chunk.
-    for (Player player : event.getWorld().getPlayers()) {
-      if (Math.abs((player.getLocation().getBlockX() >> 4) - event.getChunk().getX()) > 5
-          || Math.abs((player.getLocation().getBlockZ() >> 4) - event.getChunk().getZ()) > 5)
-        continue;
-      dirty.add(player.getUniqueId());
-    }
+  public void onChunkLoad(PlayerChunkLoadEvent event) {
+    // The client can stream a chunk that has remained loaded on the server.
+    if (!nexora.gatesIn(event.getChunk()).isEmpty() && shouldFallback(event.getPlayer()))
+      dirty.add(event.getPlayer().getUniqueId());
   }
 
   @EventHandler
-  public void onChunkUnload(ChunkUnloadEvent event) {
-    // Don't retain stale client block-change state for unloaded chunks.
-    for (Set<org.bukkit.Location> locations : spoofed.values()) {
-      locations.removeIf(
-          loc ->
-              loc.getWorld() == event.getWorld()
-                  && (loc.getBlockX() >> 4) == event.getChunk().getX()
-                  && (loc.getBlockZ() >> 4) == event.getChunk().getZ());
-    }
+  public void onChunkUnload(PlayerChunkUnloadEvent event) {
+    Set<Cell> old = spoofed.get(event.getPlayer().getUniqueId());
+    if (old == null || old.isEmpty() || event.getWorld() != event.getPlayer().getWorld()) return;
+    int x = event.getChunk().getX(), z = event.getChunk().getZ();
+    old.removeIf(c -> c.x() >> 4 == x && c.z() >> 4 == z);
   }
 
   void onDisplaySpawn(Entity display) {
-    // Critical: hide the new display before clients without the pack see it.
-    for (Player player : display.getWorld().getPlayers()) {
-      if (shouldFallback(player)) player.hideEntity(plugin, display);
-    }
+    // Displays begin hidden so pending clients never see the backing paper item.
+    for (Player player : display.getWorld().getPlayers())
+      if (!shouldFallback(player)) player.showEntity(plugin, display);
   }
 
   void tick() {
-    // Periodic forced reconciliation also repairs client-side block changes
-    // discarded by client chunk streaming (which has no Bukkit event).
+    // Periodic resends repair changes discarded by other client-side block updates.
     boolean force = (++cycle % 5) == 0;
     for (Player player : Bukkit.getOnlinePlayers()) {
       boolean changed = dirty.remove(player.getUniqueId());
@@ -178,46 +169,53 @@ final class LegacyPortalFallback implements Listener {
         if (fallback) player.hideEntity(plugin, display);
         else player.showEntity(plugin, display);
       }
-    Set<org.bukkit.Location> desired = new HashSet<>();
+    UUID id = player.getUniqueId();
+    Set<Cell> old = spoofed.getOrDefault(id, Set.of());
+    if (!fallback && old.isEmpty()) return;
+    Set<Cell> desired = new HashSet<>();
+    World world = player.getWorld();
     if (fallback) {
       double range =
           Math.max(8, plugin.getConfig().getDouble("resource-pack.fallback.view-distance", 48));
       double maxSq = range * range;
-      org.bukkit.Location origin = player.getLocation();
+      var origin = player.getLocation();
       for (Gate gate : nexora.nearbyGates(origin, range)) {
-        for (Cell c : gate.cells) {
-          double dx = c.x() - origin.getX(), dy = c.y() - origin.getY(), dz = c.z() - origin.getZ();
-          if (dx * dx + dy * dy + dz * dz > maxSq
-              || !origin.getWorld().isChunkLoaded(c.x() >> 4, c.z() >> 4)) continue;
-          Block block = origin.getWorld().getBlockAt(c.x(), c.y(), c.z());
-          if (block.getType().isAir()) desired.add(block.getLocation());
+        for (Cell cell : gate.cells) {
+          double dx = cell.x() + .5 - origin.getX(),
+              dy = cell.y() + .5 - origin.getY(),
+              dz = cell.z() + .5 - origin.getZ();
+          if (dx * dx + dy * dy + dz * dz > maxSq || !Gate.loaded(world, cell.chunk())) continue;
+          if (cell.block(world).getType().isAir()) desired.add(cell);
         }
       }
     }
-    Set<org.bukkit.Location> old = spoofed.getOrDefault(player.getUniqueId(), Set.of());
-    for (org.bukkit.Location loc : old) {
-      if (!desired.contains(loc)
-          && loc.getWorld() == player.getWorld()
-          && loc.getWorld().isChunkLoaded(loc.getBlockX() >> 4, loc.getBlockZ() >> 4)) {
-        player.sendBlockChange(loc, loc.getBlock().getBlockData());
-      }
+    sendChanges(player, old, desired, force);
+    if (desired.isEmpty()) spoofed.remove(id);
+    else spoofed.put(id, desired);
+  }
+
+  private void sendChanges(Player player, Set<Cell> old, Set<Cell> desired, boolean force) {
+    Map<Position, BlockData> changes = new HashMap<>();
+    World world = player.getWorld();
+    for (Cell cell : old) {
+      if (!desired.contains(cell) && Gate.loaded(world, cell.chunk()))
+        changes.put(Position.block(cell.x(), cell.y(), cell.z()), cell.block(world).getBlockData());
     }
-    for (org.bukkit.Location loc : desired) {
-      if (force || !old.contains(loc)) player.sendBlockChange(loc, water);
+    for (Cell cell : desired) {
+      if (force || !old.contains(cell))
+        changes.put(Position.block(cell.x(), cell.y(), cell.z()), water);
     }
-    spoofed.put(player.getUniqueId(), desired);
+    if (!changes.isEmpty()) player.sendMultiBlockChange(changes);
   }
 
   void reset() {
     for (Player player : Bukkit.getOnlinePlayers()) {
-      Set<org.bukkit.Location> old = spoofed.remove(player.getUniqueId());
-      if (old != null)
-        for (org.bukkit.Location loc : old) {
-          if (loc.getWorld() == player.getWorld()
-              && loc.getWorld().isChunkLoaded(loc.getBlockX() >> 4, loc.getBlockZ() >> 4))
-            player.sendBlockChange(loc, loc.getBlock().getBlockData());
-        }
-      for (Entity display : horizon.entities()) player.showEntity(plugin, display);
+      Set<Cell> old = spoofed.remove(player.getUniqueId());
+      if (old != null) sendChanges(player, old, Set.of(), false);
     }
+    hiddenState.clear();
+    states.clear();
+    dirty.clear();
+    spoofed.clear();
   }
 }

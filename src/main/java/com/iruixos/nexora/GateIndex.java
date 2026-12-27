@@ -115,6 +115,13 @@ final class GateIndex {
     return ((direction > 0 ? block + 1 : block) - origin) / direction;
   }
 
+  Set<Gate> inChunk(UUID world, int x, int z) {
+    var grid = worlds.get(world);
+    return grid == null
+        ? Set.of()
+        : grid.chunks.getOrDefault(((long) x << 32) | (z & 0xffffffffL), Set.of());
+  }
+
   Set<Gate> inBounds(UUID world, double minX, double minZ, double maxX, double maxZ) {
     var grid = worlds.get(world);
     if (grid == null) return new LinkedHashSet<>();

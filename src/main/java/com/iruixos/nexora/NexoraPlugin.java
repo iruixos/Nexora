@@ -19,6 +19,9 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.*;
 import org.bukkit.event.block.*;
 import org.bukkit.event.player.*;
+import org.bukkit.event.world.ChunkLoadEvent;
+import org.bukkit.event.world.ChunkUnloadEvent;
+import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -30,6 +33,9 @@ public final class NexoraPlugin extends JavaPlugin
   private Gate.Mode mode;
   private ConfigFiles files;
   private GateRegistry registry;
+  // Watch loaded frames (including suspended gates) and retry cold frames when their chunks load.
+  private final Set<Gate> watched = new LinkedHashSet<>();
+  private final Set<Gate> active = new LinkedHashSet<>();
   private GateTravel travel;
   private org.bukkit.plugin.Plugin mamPlugin;
   private java.lang.reflect.Method mamMethod;
@@ -46,7 +52,7 @@ public final class NexoraPlugin extends JavaPlugin
             at.getZ() - range,
             at.getX() + range,
             at.getZ() + range);
-    candidates.removeIf(g -> !g.active() || !g.near(at, range));
+    candidates.removeIf(g -> !active.contains(g) || !g.near(at, range));
     return candidates;
   }
 
@@ -72,7 +78,7 @@ public final class NexoraPlugin extends JavaPlugin
     if (registry == null) return;
     for (Player player : Bukkit.getOnlinePlayers()) clearWaterPreview(player);
     waterFrame.clear();
-    horizon.clear();
+    horizon.configure();
     validateLoadedGates();
     fallback.tick();
   }
@@ -177,6 +183,7 @@ public final class NexoraPlugin extends JavaPlugin
       reloadConfig();
       store = new GateStore(getDataFolder().toPath().resolve("gates.db"));
       registry = store.registry;
+      watched.addAll(registry.gates.values());
     } catch (Exception e) {
       getLogger().severe("Could not load Nexora: " + e.getMessage());
       getServer().getPluginManager().disablePlugin(this);
@@ -188,6 +195,7 @@ public final class NexoraPlugin extends JavaPlugin
     horizon = new EventHorizonRenderer(this);
     fallback = new LegacyPortalFallback(this, horizon);
     horizon.onSpawn(fallback::onDisplaySpawn);
+    horizon.configure();
     getServer().getPluginManager().registerEvents(fallback, this);
     resourcePack = new NexoraResourcePack(this);
     resourcePack.start();
@@ -200,7 +208,7 @@ public final class NexoraPlugin extends JavaPlugin
         .runTaskTimer(
             this,
             () -> {
-              if (!horizonMode()) waterFrame.tick(activeGates());
+              if (!horizonMode() && waterFrame.enabled()) waterFrame.tick(active);
             },
             20L,
             10L);
@@ -213,13 +221,15 @@ public final class NexoraPlugin extends JavaPlugin
 
   @EventHandler
   public void onPackJoin(PlayerJoinEvent event) {
+    Player player = event.getPlayer();
     if (resourcePack != null) {
       getServer()
           .getScheduler()
           .runTaskLater(
               this,
               () -> {
-                if (event.getPlayer().isOnline()) resourcePack.send(event.getPlayer());
+                if (player.isOnline() && Bukkit.getPlayer(player.getUniqueId()) == player)
+                  resourcePack.send(player);
               },
               40L);
     }
@@ -296,7 +306,14 @@ public final class NexoraPlugin extends JavaPlugin
       waterFrame.suspendPreview(player, changed);
       waterPreview.put(player.getUniqueId(), changed);
       // Restore the actual frame states after 15 seconds, even if no command is run.
-      getServer().getScheduler().runTaskLater(this, () -> clearWaterPreview(player), 300L);
+      getServer()
+          .getScheduler()
+          .runTaskLater(
+              this,
+              () -> {
+                if (waterPreview.get(player.getUniqueId()) == changed) clearWaterPreview(player);
+              },
+              300L);
     }
     sender.sendMessage(
         "§eClient-only "
@@ -339,6 +356,8 @@ public final class NexoraPlugin extends JavaPlugin
 
   @Override
   public void onDisable() {
+    watched.clear();
+    active.clear();
     if (travel != null) travel.clear();
     if (fallback != null) fallback.reset();
     for (Player player : Bukkit.getOnlinePlayers()) clearWaterPreview(player);
@@ -358,7 +377,7 @@ public final class NexoraPlugin extends JavaPlugin
   }
 
   private Collection<Gate> activeGates() {
-    return registry.gates.values().stream().filter(Gate::active).toList();
+    return active;
   }
 
   static String clockName(Component component) {
@@ -475,7 +494,7 @@ public final class NexoraPlugin extends JavaPlugin
             "§eGate registered. Activation is pending until its frame and interior are ready.");
         return;
       }
-      horizon.sync(activeGates());
+      horizon.refresh(gate);
       effects.activation(gate);
       p.sendMessage(
           "§aGate created: §f"
@@ -559,14 +578,50 @@ public final class NexoraPlugin extends JavaPlugin
     }
   }
 
+  Set<Gate> gatesIn(Chunk chunk) {
+    return registry.index.inChunk(chunk.getWorld().getUID(), chunk.getX(), chunk.getZ());
+  }
+
+  @EventHandler
+  public void chunkLoaded(ChunkLoadEvent event) {
+    watched.addAll(gatesIn(event.getChunk()));
+  }
+
+  @EventHandler
+  public void chunkUnloaded(ChunkUnloadEvent event) {
+    for (Gate gate : gatesIn(event.getChunk())) {
+      watched.remove(gate);
+      active.remove(gate);
+    }
+  }
+
+  @EventHandler
+  public void worldLoaded(WorldLoadEvent event) {
+    // World initialization can precede registration with the Bukkit world list.
+    for (Gate gate : registry.gates.values())
+      if (gate.worldId.equals(event.getWorld().getUID())) watched.add(gate);
+  }
+
   private void validateLoadedGates() {
-    for (Gate gate : List.copyOf(registry.gates.values())) validateGateIfLoaded(gate);
+    for (Gate gate : List.copyOf(watched)) validateGateIfLoaded(gate);
     travel.prune();
     horizon.sync(activeGates());
   }
 
   boolean validateGateIfLoaded(Gate gate) {
-    if (registry.gates.get(gate.id) != gate || !gate.loaded()) return false;
+    if (registry.gates.get(gate.id) != gate || !gate.loaded()) {
+      watched.remove(gate);
+      active.remove(gate);
+      return false;
+    }
+    watched.add(gate);
+    boolean ready = reconcile(gate);
+    if (ready) active.add(gate);
+    else active.remove(gate);
+    return ready;
+  }
+
+  private boolean reconcile(Gate gate) {
     try {
       if (gate.removing()) {
         finishRemoval(gate);
@@ -606,6 +661,7 @@ public final class NexoraPlugin extends JavaPlugin
 
   private void requestRemoval(Gate gate, Gate.State policy) throws SQLException {
     if (!gate.removing()) store.persist(gate, policy, gate.appliedMode);
+    active.remove(gate);
     if (gate.loaded()) finishRemoval(gate);
   }
 
@@ -621,6 +677,8 @@ public final class NexoraPlugin extends JavaPlugin
       } else if (gate.state == Gate.State.CLEARING) block.setType(Material.AIR, false);
     }
     store.retire(gate);
+    watched.remove(gate);
+    active.remove(gate);
     waterFrame.remove(gate.id);
     horizon.remove(gate.id);
     effects.deactivation(gate);

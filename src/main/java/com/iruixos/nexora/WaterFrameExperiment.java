@@ -57,7 +57,7 @@ final class WaterFrameExperiment {
                         "portal.experimental-water-frame.rendering.display-view-range", 8.0)));
   }
 
-  private boolean enabled() {
+  boolean enabled() {
     return plugin.getConfig().getBoolean("portal.experimental-water-frame.enabled", false);
   }
 
@@ -272,6 +272,7 @@ final class WaterFrameExperiment {
       for (BlockDisplay entity : entities) if (entity.isValid()) entity.remove();
     Set<Location> locations = gateLocations.remove(gateId);
     desired.remove(gateId);
+    if (locations != null) collisionSafe.values().forEach(set -> set.removeAll(locations));
     if (locations != null)
       for (Player player : Bukkit.getOnlinePlayers()) {
         Map<Location, BlockData> old = spoofed.get(player.getUniqueId());
