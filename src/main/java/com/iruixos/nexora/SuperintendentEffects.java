@@ -7,10 +7,12 @@ import org.bukkit.Server;
 
 /** Only loaded when the optional Superintendent plugin is enabled. */
 final class SuperintendentEffects {
-    private SuperintendentEffects() {}
+  private SuperintendentEffects() {}
 
-    static Predicate<UUID> audience(Server server) {
-        SuperintendentService service = server.getServicesManager().load(SuperintendentService.class);
-        return service != null && service.isAmbientAudienceEnabled() ? service::allowsAmbientEffects : null;
-    }
+  static Predicate<UUID> audience(Server server) {
+    SuperintendentService service = server.getServicesManager().load(SuperintendentService.class);
+    return service != null && service.isAmbientAudienceEnabled()
+        ? service::allowsAmbientEffects
+        : null;
+  }
 }

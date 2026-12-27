@@ -8,11 +8,16 @@ import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 
 final class RegionProtection {
-    private RegionProtection() {}
-    static boolean mayModify(Player player, Block block) {
-        var platform=WorldGuard.getInstance().getPlatform();
-        var local=WorldGuardPlugin.inst().wrapPlayer(player);
-        if(platform.getSessionManager().hasBypass(local,BukkitAdapter.adapt(block.getWorld())))return true;
-        return platform.getRegionContainer().createQuery().testBuild(BukkitAdapter.adapt(block.getLocation()),local,Flags.BLOCK_PLACE);
-    }
+  private RegionProtection() {}
+
+  static boolean mayModify(Player player, Block block) {
+    var platform = WorldGuard.getInstance().getPlatform();
+    var local = WorldGuardPlugin.inst().wrapPlayer(player);
+    if (platform.getSessionManager().hasBypass(local, BukkitAdapter.adapt(block.getWorld())))
+      return true;
+    return platform
+        .getRegionContainer()
+        .createQuery()
+        .testBuild(BukkitAdapter.adapt(block.getLocation()), local, Flags.BLOCK_PLACE);
+  }
 }
