@@ -2,7 +2,6 @@ package com.iruixos.nexora;
 
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -116,26 +115,14 @@ final class GateTravel implements Listener {
 
   private Gate destination(Gate source, String routing) {
     boolean crossWorld = allowCrossWorld();
-    var ordered = registry.members.get(source.networkKey);
-    Gate first = null;
-    int count = 0;
-    String sourceId = source.id.toString();
-    for (var entry : ordered.entrySet()) {
-      Gate candidate = entry.getValue();
-      if (candidate == source
-          || candidate.removing()
-          || (!crossWorld && !source.worldId.equals(candidate.worldId))
-          || candidate.world() == null
-          || candidate.state == Gate.State.SUSPENDED && candidate.loaded()) continue;
-      if (routing.equals("RANDOM")) {
-        if (ThreadLocalRandom.current().nextInt(++count) == 0) first = candidate;
-      } else {
-        if (first == null) first = candidate;
-        if (!routing.equals("ROUND_ROBIN") || entry.getKey().compareTo(sourceId) > 0)
-          return candidate;
-      }
-    }
-    return first;
+    return registry.destination(
+        source,
+        routing,
+        candidate ->
+            !candidate.removing()
+                && (crossWorld || source.worldId.equals(candidate.worldId))
+                && candidate.world() != null
+                && (candidate.state != Gate.State.SUSPENDED || !candidate.loaded()));
   }
 
   private final class Request {
