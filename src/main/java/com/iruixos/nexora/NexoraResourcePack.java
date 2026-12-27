@@ -1,7 +1,5 @@
 package com.iruixos.nexora;
 
-import com.sun.net.httpserver.HttpExchange;
-import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -20,11 +18,8 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HexFormat;
-import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.function.Consumer;
 import java.util.zip.ZipFile;
 import org.bukkit.entity.Player;
@@ -42,12 +37,11 @@ final class NexoraResourcePack {
       "47303f5b28fe0ec35eaf7153551c2d05d65f7db7c09ca7412c94a14c0a656e5f";
   private static final String LEGACY_PACK_NAME = "Nexora-EventHorizon-Pack.zip";
   private final JavaPlugin plugin;
-  private HttpServer server;
-  private ExecutorService executor;
+  private PackServer server;
   private String publicUrl;
   private boolean autoUrl;
   private int hostingPort;
-  private byte[] sha1;
+  private String sha1;
 
   NexoraResourcePack(JavaPlugin plugin) {
     this.plugin = plugin;
@@ -83,7 +77,9 @@ final class NexoraResourcePack {
     Path source = installedPack(directory);
     byte[] selected = bundled;
     if (Files.exists(source)) {
-      if (Files.size(source) < 1 || Files.size(source) > 32L * 1024 * 1024) {
+      if (!Files.isRegularFile(source)
+          || Files.size(source) < 1
+          || Files.size(source) > 32L * 1024 * 1024) {
         throw new IOException("Resource-pack ZIP is empty or exceeds 32 MiB.");
       }
       try (var archive = new ZipFile(source.toFile())) {
@@ -109,8 +105,8 @@ final class NexoraResourcePack {
       report.accept("Installed bundled Nexora resource pack.");
     }
     if (Files.exists(legacy)) {
-      if (Files.size(legacy) > 32L * 1024 * 1024) {
-        report.accept("Leaving oversized legacy resource pack at " + legacy);
+      if (!Files.isRegularFile(legacy) || Files.size(legacy) > 32L * 1024 * 1024) {
+        report.accept("Leaving non-regular or oversized legacy resource pack at " + legacy);
       } else {
         backupPack(legacy, Files.readAllBytes(legacy));
         Files.delete(legacy);
@@ -180,7 +176,7 @@ final class NexoraResourcePack {
         bundled = stream.readAllBytes();
       }
       byte[] contents = installPack(directory, bundled, plugin.getLogger()::info);
-      sha1 = MessageDigest.getInstance("SHA-1").digest(contents);
+      sha1 = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(contents));
       String bind = plugin.getConfig().getString("resource-pack.hosting.bind-address", "0.0.0.0");
       int port = plugin.getConfig().getInt("resource-pack.hosting.port", 25778);
       hostingPort = port;
@@ -201,7 +197,7 @@ final class NexoraResourcePack {
                     + LEGACY_PACK_NAME);
         publicUrl = null;
       }
-      if (!plugin.getConfig().getBoolean("resource-pack.hosting.enabled", true)) {
+      if (!plugin.getConfig().getBoolean("resource-pack.hosting.enabled", false)) {
         if (autoUrl) {
           plugin
               .getLogger()
@@ -212,24 +208,21 @@ final class NexoraResourcePack {
         plugin
             .getLogger()
             .info(
-                "Integrated HTTP hosting disabled; configured external pack URL will be used if valid.");
+                "Integrated HTTP hosting disabled; configured external pack URL will be used if"
+                    + " valid.");
         return;
       }
-      server = HttpServer.create(new InetSocketAddress(bind, port), 0);
-      final byte[] packBytes = contents;
-      server.createContext("/" + PACK_NAME, exchange -> serve(exchange, packBytes));
-      // Compatibility alias for existing config.yml public-url values.
-      server.createContext("/" + LEGACY_PACK_NAME, exchange -> serve(exchange, packBytes));
-      executor =
-          Executors.newFixedThreadPool(
-              2,
-              runnable -> {
-                Thread thread = new Thread(runnable, "Nexora-Pack-HTTP");
-                thread.setDaemon(true);
-                return thread;
-              });
-      server.setExecutor(executor);
-      server.start();
+      try {
+        server = new PackServer(new InetSocketAddress(bind, port), contents);
+      } catch (IOException | RuntimeException unavailable) {
+        if (autoUrl || publicUrl == null) throw unavailable;
+        plugin
+            .getLogger()
+            .warning(
+                "HTTP listener unavailable. Continuing MANUAL pack delivery: "
+                    + unavailable.getMessage());
+        return;
+      }
       plugin
           .getLogger()
           .info(
@@ -238,7 +231,7 @@ final class NexoraResourcePack {
                   + ":"
                   + port
                   + " (SHA-1 "
-                  + HexFormat.of().formatHex(sha1)
+                  + sha1
                   + ")");
     } catch (Exception ex) {
       plugin.getLogger().severe("Could not start Nexora resource-pack hosting: " + ex.getMessage());
@@ -246,7 +239,12 @@ final class NexoraResourcePack {
     }
   }
 
-  private static boolean validUrl(String url) {
+  static boolean packPath(String path) {
+    return ("/" + PACK_NAME).equals(path) || ("/" + LEGACY_PACK_NAME).equals(path);
+  }
+
+  static boolean validUrl(String url) {
+    if (url == null || url.isBlank()) return false;
     try {
       URI uri = URI.create(url);
       String host = uri.getHost();
@@ -254,36 +252,16 @@ final class NexoraResourcePack {
           && host != null
           && !host.equalsIgnoreCase("YOUR-SERVER-IP")
           && !host.equals("0.0.0.0")
-          && (("/" + PACK_NAME).equals(uri.getRawPath())
-              || ("/" + LEGACY_PACK_NAME).equals(uri.getRawPath()))
+          && !host.equals("[::]")
+          && uri.getPort() != 0
+          && uri.getPort() <= 65535
+          && !uri.getRawAuthority().endsWith(":")
+          && packPath(uri.getRawPath())
           && uri.getRawUserInfo() == null
           && uri.getRawQuery() == null
           && uri.getRawFragment() == null;
     } catch (IllegalArgumentException ex) {
       return false;
-    }
-  }
-
-  private static void serve(HttpExchange exchange, byte[] data) throws IOException {
-    try {
-      String method = exchange.getRequestMethod().toUpperCase(Locale.ROOT);
-      if (!method.equals("GET") && !method.equals("HEAD")) {
-        exchange.getResponseHeaders().set("Allow", "GET, HEAD");
-        exchange.sendResponseHeaders(405, -1);
-        return;
-      }
-      exchange.getResponseHeaders().set("Content-Type", "application/zip");
-      exchange.getResponseHeaders().set("Cache-Control", "no-store");
-      exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
-      if (method.equals("HEAD")) {
-        exchange.getResponseHeaders().set("Content-Length", Integer.toString(data.length));
-        exchange.sendResponseHeaders(200, -1);
-        return;
-      }
-      exchange.sendResponseHeaders(200, data.length);
-      exchange.getResponseBody().write(data);
-    } finally {
-      exchange.close();
     }
   }
 
@@ -300,7 +278,7 @@ final class NexoraResourcePack {
     if (url == null) return;
     var pack =
         net.kyori.adventure.resource.ResourcePackInfo.resourcePackInfo(
-            PACK_ID, URI.create(url), HexFormat.of().formatHex(sha1));
+            PACK_ID, URI.create(url), sha1);
     var request =
         net.kyori.adventure.resource.ResourcePackRequest.resourcePackRequest()
             .packs(pack)
@@ -327,7 +305,12 @@ final class NexoraResourcePack {
                   + "; set resource-pack.hosting.url-mode to MANUAL.");
       return null;
     }
-    String host = virtualHost.getHostString();
+    return autoUrl(virtualHost.getHostString(), hostingPort);
+  }
+
+  static String autoUrl(String host, int hostingPort) {
+    if (host != null && host.startsWith("[") && host.endsWith("]") && host.indexOf(':') > 0)
+      host = host.substring(1, host.length() - 1);
     if (host == null
         || host.isBlank()
         || host.equalsIgnoreCase("localhost")
@@ -337,19 +320,15 @@ final class NexoraResourcePack {
     // Hostnames supplied during the Minecraft handshake are untrusted; reject
     // characters that could turn a hostname into an arbitrary URL.
     if (!host.matches("[A-Za-z0-9.\\-:]+") || host.length() > 253) return null;
-    if (host.indexOf(':') >= 0 && !host.startsWith("[")) host = "[" + host + "]";
+    if (host.indexOf(':') >= 0) host = "[" + host + "]";
     String url = "http://" + host + ":" + hostingPort + "/" + PACK_NAME;
     return validUrl(url) ? url : null;
   }
 
   void stop() {
     if (server != null) {
-      server.stop(0);
+      server.close();
       server = null;
-    }
-    if (executor != null) {
-      executor.shutdownNow();
-      executor = null;
     }
     sha1 = null;
     publicUrl = null;
