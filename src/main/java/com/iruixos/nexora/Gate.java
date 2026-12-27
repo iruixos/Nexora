@@ -5,7 +5,6 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
-import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 
 final class Gate {
@@ -254,96 +253,14 @@ final class Gate {
     return false;
   }
 
-  boolean contains(Block b) {
-    return b.getWorld().getUID().equals(worldId) && interior.contains(Cell.of(b));
-  }
-
-  Location arrival() {
-    World w = world();
-    if (w == null || cells.isEmpty()) return null;
-    // A stored preferred exit is authoritative. Never fall back to the
-    // opposite face when the chosen side has no safe landing.
-    BlockFace defaultSide = plane.equals("X") ? BlockFace.SOUTH : BlockFace.EAST;
-    BlockFace[] sides =
-        preferredExit == null
-            ? new BlockFace[] {defaultSide, defaultSide.getOppositeFace()}
-            : new BlockFace[] {preferredExit};
-    // Search the bottom edge first: elevated gates should land on the
-    // correct side one block below rather than select a high floating exit.
-    for (BlockFace face : sides) {
-      for (int drop = 0; drop <= 1; drop++) {
-        for (Cell c : arrivalOrder) {
-          Block portal = w.getBlockAt(c.x(), c.y(), c.z());
-          for (int distance = 1; distance <= 2; distance++) {
-            Block feet = portal.getRelative(face, distance).getRelative(BlockFace.DOWN, drop);
-            Block head = feet.getRelative(BlockFace.UP);
-            Block floor = feet.getRelative(BlockFace.DOWN);
-            if (feet.getY() <= w.getMinHeight()
-                || head.getY() >= w.getMaxHeight()
-                || !w.isChunkLoaded(feet.getX() >> 4, feet.getZ() >> 4)) continue;
-            if (!w.getWorldBorder().isInside(feet.getLocation().add(.2, 0, .2))
-                || !w.getWorldBorder().isInside(feet.getLocation().add(.8, 0, .8))) continue;
-            if (!isSafe(feet) || !isSafe(head) || !isSafeLandingFloor(floor)) continue;
-            if (contains(feet) || contains(head)) continue;
-            if (distance == 2) {
-              // Ensure the intervening block is not a wall. It may
-              // be the portal's own air interior at a lower elevation.
-              Block approach = portal.getRelative(face, 1).getRelative(BlockFace.DOWN, drop);
-              if (!w.isChunkLoaded(approach.getX() >> 4, approach.getZ() >> 4)
-                  || !isSafe(approach)
-                  || !isSafe(approach.getRelative(BlockFace.UP))) continue;
-            }
-            Location result = feet.getLocation().add(0.5, 0, 0.5);
-            result.setYaw(exitYaw(face));
-            return result;
-          }
-        }
-      }
+  boolean intact(Mode mode) {
+    if (!active() || appliedMode != mode || !loaded()) return false;
+    World world = world();
+    for (Cell cell : boundary) if (!cell.block(world).getType().isSolid()) return false;
+    for (Cell cell : cells) {
+      Material type = cell.block(world).getType();
+      if (mode == Mode.WATER ? type != Material.WATER : !type.isAir()) return false;
     }
-    return null;
-  }
-
-  private static boolean isSafeLandingFloor(Block block) {
-    Material type = block.getType();
-    return type.isSolid()
-        && !block.isLiquid()
-        && !block.isEmpty()
-        && type != Material.MAGMA_BLOCK
-        && type != Material.CACTUS
-        && !(block.getBlockData() instanceof org.bukkit.block.data.type.Campfire fire
-            && fire.isLit())
-        && supportsStanding(block.getCollisionShape().getBoundingBoxes());
-  }
-
-  static boolean supportsStanding(Collection<org.bukkit.util.BoundingBox> shapes) {
-    boolean supported = false;
-    for (var box : shapes) {
-      if (box.getMinX() >= .8 || box.getMaxX() <= .2 || box.getMinZ() >= .8 || box.getMaxZ() <= .2)
-        continue;
-      if (box.getMaxY() > 1.0) return false;
-      if (box.getMaxY() >= .5
-          && box.getMinX() <= .5
-          && box.getMaxX() >= .5
-          && box.getMinZ() <= .5
-          && box.getMaxZ() >= .5) supported = true;
-    }
-    return supported;
-  }
-
-  private static boolean isSafe(Block block) {
-    if (!block.isPassable()
-        || block.isLiquid()
-        || block.getBlockData() instanceof org.bukkit.block.data.Waterlogged water
-            && water.isWaterlogged()
-        || !block.getCollisionShape().getBoundingBoxes().isEmpty()) return false;
-    Material type = block.getType();
-    return type != Material.FIRE
-        && type != Material.SOUL_FIRE
-        && type != Material.COBWEB
-        && type != Material.POWDER_SNOW
-        && type != Material.CACTUS
-        && type != Material.SWEET_BERRY_BUSH
-        && type != Material.WITHER_ROSE
-        && type != Material.MAGMA_BLOCK;
+    return true;
   }
 }

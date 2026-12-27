@@ -4,7 +4,6 @@ import static com.iruixos.nexora.GateRegistry.normalized;
 
 import java.sql.SQLException;
 import java.util.*;
-import java.util.concurrent.CompletableFuture;
 import java.util.regex.Pattern;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
@@ -30,8 +29,7 @@ public final class NexoraPlugin extends JavaPlugin
   private PortalEffects effects;
   private Gate.Mode mode;
   private GateRegistry registry;
-  private final TravelChunks travelChunks = new TravelChunks(this);
-  private final Map<UUID, UUID> pendingTravel = new HashMap<>();
+  private GateTravel travel;
   private org.bukkit.plugin.Plugin mamPlugin;
   private java.lang.reflect.Method mamMethod;
   private WaterFrameExperiment waterFrame;
@@ -49,6 +47,10 @@ public final class NexoraPlugin extends JavaPlugin
             at.getZ() + range);
     candidates.removeIf(g -> !g.active() || !g.near(at, range));
     return candidates;
+  }
+
+  Gate.Mode mode() {
+    return mode;
   }
 
   boolean horizonMode() {
@@ -130,9 +132,6 @@ public final class NexoraPlugin extends JavaPlugin
     }
   }
 
-  private final Map<UUID, Long> cooldowns = new HashMap<>();
-  private final Random random = new Random();
-
   private void logStartupBanner() {
     String version = getPluginMeta().getVersion();
     String minecraftVersion = Bukkit.getMinecraftVersion();
@@ -172,6 +171,8 @@ public final class NexoraPlugin extends JavaPlugin
     }
     effects = new PortalEffects(this, () -> List.copyOf(activeGates()));
     effects.start();
+    travel = new GateTravel(this, registry, effects);
+    getServer().getPluginManager().registerEvents(travel, this);
     waterFrame = new WaterFrameExperiment(this);
     horizon = new EventHorizonRenderer(this);
     fallback = new LegacyPortalFallback(this, horizon);
@@ -215,8 +216,6 @@ public final class NexoraPlugin extends JavaPlugin
 
   @EventHandler
   public void onPreviewQuit(PlayerQuitEvent event) {
-    pendingTravel.remove(event.getPlayer().getUniqueId());
-    cooldowns.remove(event.getPlayer().getUniqueId());
     waterPreview.remove(event.getPlayer().getUniqueId());
     waterFrame.forget(event.getPlayer());
   }
@@ -329,7 +328,7 @@ public final class NexoraPlugin extends JavaPlugin
 
   @Override
   public void onDisable() {
-    pendingTravel.clear();
+    if (travel != null) travel.clear();
     if (fallback != null) fallback.reset();
     for (Player player : Bukkit.getOnlinePlayers()) clearWaterPreview(player);
     if (resourcePack != null) resourcePack.stop();
@@ -489,145 +488,6 @@ public final class NexoraPlugin extends JavaPlugin
     }
   }
 
-  @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-  public void onMove(PlayerMoveEvent e) {
-    if (e.getTo() == null || !e.hasChangedBlock()) return;
-    Gate source = registry.index.interior(e.getTo());
-    if (source == null || !source.active()) return;
-    Player p = e.getPlayer();
-    if (!p.hasPermission("nexora.use") || pendingTravel.containsKey(p.getUniqueId())) return;
-    Material type = e.getTo().getBlock().getType();
-    if (horizonMode() ? !type.isAir() : type != Material.WATER) return;
-    long now = System.currentTimeMillis();
-    if (cooldowns.getOrDefault(p.getUniqueId(), 0L) > now) return;
-    var network = registry.networks.get(source.networkKey);
-    if (network == null) return;
-    var ordered = registry.members.get(source.networkKey);
-    Gate target = null;
-    int count = 0;
-    for (Gate candidate : ordered.values()) {
-      if (candidate == source
-          || candidate.removing()
-          || candidate.state == Gate.State.SUSPENDED && candidate.loaded()
-          || candidate.world() == null
-          || (!getConfig().getBoolean("teleportation.allow-cross-world", true)
-              && !source.worldId.equals(candidate.worldId))) continue;
-      if (network.routing().equals("RANDOM")) {
-        if (random.nextInt(++count) == 0) target = candidate;
-        continue;
-      }
-      if (target == null) target = candidate;
-      if (!network.routing().equals("ROUND_ROBIN")
-          || candidate.id.toString().compareTo(source.id.toString()) > 0) {
-        target = candidate;
-        break;
-      }
-    }
-    if (target != null) prepareTravel(p, source, target);
-  }
-
-  private void prepareTravel(Player player, Gate source, Gate target) {
-    UUID request = UUID.randomUUID();
-    pendingTravel.put(player.getUniqueId(), request);
-    loadDestination(player, source, target, request, true);
-  }
-
-  private void loadDestination(
-      Player player, Gate source, Gate target, UUID request, boolean recheck) {
-    World world = target.world();
-    var trip = travelChunks.begin(world);
-    List<CompletableFuture<Void>> chunks = new ArrayList<>();
-    try {
-      for (long key : target.arrivalChunks) {
-        int x = (int) (key >> 32), z = (int) key;
-        if (!trip.rememberIfLoaded(x, z)) {
-          chunks.add(
-              travelChunks
-                  .load(world, x, z)
-                  .thenAccept(
-                      chunk -> {
-                        if (chunk != null) trip.remember(x, z);
-                      }));
-        }
-      }
-      trip.finish(
-          CompletableFuture.allOf(chunks.toArray(CompletableFuture[]::new)),
-          failure -> finishTravel(player, source, target, request, recheck, failure));
-    } catch (RuntimeException ex) {
-      pendingTravel.remove(player.getUniqueId(), request);
-      getLogger().warning("Could not load exit: " + ex.getMessage());
-      player.sendMessage("§cCould not load the destination gate chunks.");
-    }
-  }
-
-  private void finishTravel(
-      Player player, Gate source, Gate target, UUID request, boolean recheck, Throwable failure) {
-    UUID playerId = player.getUniqueId();
-    if (!request.equals(pendingTravel.get(playerId))) return;
-    try {
-      if (!player.isOnline()
-          || player.isDead()
-          || !player.hasPermission("nexora.use")
-          || !source.contains(player.getLocation().getBlock())
-          || registry.gates.get(source.id) != source
-          || !source.active()
-          || registry.gates.get(target.id) != target
-          || target.removing()) {
-        pendingTravel.remove(playerId, request);
-        return;
-      }
-      World world = target.world();
-      // One side of a gate may temporarily read as PARTIAL while its
-      // neighbour upgrades. Recheck once before refusing the trip.
-      if (failure == null && world != null && recheck && !target.loaded()) {
-        loadDestination(player, source, target, request, false);
-        return;
-      }
-      if (failure != null || !target.loaded()) {
-        pendingTravel.remove(playerId, request);
-        travelChunks.warnUnavailable("gate " + target.id + " in world " + target.worldId, failure);
-        player.sendMessage("§cCould not load the destination gate chunks.");
-        return;
-      }
-      validateGateIfLoaded(target);
-      if (!target.active() || target.appliedMode != mode) {
-        pendingTravel.remove(playerId, request);
-        player.sendMessage("§cThe destination gate is inactive.");
-        return;
-      }
-      Location arrival = target.arrival();
-      if (arrival == null
-          && recheck
-          && target.arrivalChunks.stream().anyMatch(key -> !Gate.loaded(world, key))) {
-        loadDestination(player, source, target, request, false);
-        return;
-      }
-      if (arrival == null) {
-        pendingTravel.remove(playerId, request);
-        player.sendMessage("§cNo safe exit was found at the destination gate.");
-        return;
-      }
-      arrival.setPitch(player.getLocation().getPitch());
-      Location departure = player.getLocation().clone();
-      // The receiving chunk is loaded. Commit on this tick while the exit is still valid.
-      boolean moved =
-          player.teleport(
-              arrival, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN);
-      if (!pendingTravel.remove(playerId, request) || !moved || !player.isOnline()) return;
-      Location actual = player.getLocation();
-      if (actual.getWorld() != arrival.getWorld() || actual.distanceSquared(arrival) > 0.000001)
-        return;
-      cooldowns.put(
-          playerId,
-          System.currentTimeMillis()
-              + Math.max(0, getConfig().getLong("teleportation.cooldown-seconds", 3)) * 1000L);
-      effects.teleport(departure, actual);
-    } catch (RuntimeException ex) {
-      pendingTravel.remove(playerId, request);
-      getLogger().warning("Travel failed: " + ex.getMessage());
-    }
-  }
-
   @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
   public void onBreak(BlockBreakEvent e) {
     Block b = e.getBlock();
@@ -699,17 +559,16 @@ public final class NexoraPlugin extends JavaPlugin
 
   private void validateLoadedGates() {
     for (Gate gate : List.copyOf(registry.gates.values())) validateGateIfLoaded(gate);
-    long now = System.currentTimeMillis();
-    cooldowns.values().removeIf(until -> until <= now);
+    travel.prune();
     horizon.sync(activeGates());
   }
 
-  private void validateGateIfLoaded(Gate gate) {
-    if (registry.gates.get(gate.id) != gate || !gate.loaded()) return;
+  boolean validateGateIfLoaded(Gate gate) {
+    if (registry.gates.get(gate.id) != gate || !gate.loaded()) return false;
     try {
       if (gate.removing()) {
         finishRemoval(gate);
-        return;
+        return false;
       }
       World world = gate.world();
       GateLifecycle.reconcile(
@@ -736,8 +595,10 @@ public final class NexoraPlugin extends JavaPlugin
             }
           });
       if (gate.active() && !horizonMode()) refreshPortalWater(gate, world);
+      return gate.active() && gate.appliedMode == mode;
     } catch (SQLException | RuntimeException ex) {
       getLogger().warning("Could not reconcile " + gate.id + ": " + ex.getMessage());
+      return false;
     }
   }
 

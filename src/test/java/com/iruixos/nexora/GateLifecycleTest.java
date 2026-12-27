@@ -60,11 +60,11 @@ final class GateLifecycleTest {
     var slab = new org.bukkit.util.BoundingBox(0, 0, 0, 1, .5, 1);
     var side = new org.bukkit.util.BoundingBox(0, 0, 0, .15, 1, 1);
     var fence = new org.bukkit.util.BoundingBox(.375, 0, .375, .625, 1.5, .625);
-    assertTrue(Gate.supportsStanding(java.util.List.of(full)));
-    assertTrue(Gate.supportsStanding(java.util.List.of(slab)));
-    assertFalse(Gate.supportsStanding(java.util.List.of(side)));
-    assertFalse(Gate.supportsStanding(java.util.List.of(slab, fence)));
-    assertFalse(Gate.supportsStanding(java.util.List.of()));
+    assertTrue(GateExit.supportsStanding(java.util.List.of(full)));
+    assertTrue(GateExit.supportsStanding(java.util.List.of(slab)));
+    assertFalse(GateExit.supportsStanding(java.util.List.of(side)));
+    assertFalse(GateExit.supportsStanding(java.util.List.of(slab, fence)));
+    assertFalse(GateExit.supportsStanding(java.util.List.of()));
   }
 
   @Test

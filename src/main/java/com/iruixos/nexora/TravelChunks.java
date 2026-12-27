@@ -8,6 +8,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.bukkit.Chunk;
@@ -41,15 +42,21 @@ final class TravelChunks {
       available.add(new Position(x, z));
     }
 
-    void finish(CompletableFuture<Void> reads, Consumer<Throwable> commit) {
-      // Leave the original move or sign event before teleporting.
+    void finish(
+        CompletableFuture<Void> reads, BooleanSupplier current, Consumer<Throwable> commit) {
+      // Leave the original move event before teleporting.
       reads.whenComplete(
           (unused, failure) -> {
             if (plugin.isEnabled()) {
               plugin
                   .getServer()
                   .getScheduler()
-                  .runTaskLater(plugin, () -> validate(failure, commit), 1L);
+                  .runTaskLater(
+                      plugin,
+                      () -> {
+                        if (current.getAsBoolean()) validate(failure, commit);
+                      },
+                      1L);
             }
           });
     }
@@ -74,7 +81,10 @@ final class TravelChunks {
       // the trip immediately, without another scheduling gap.
       ready.whenComplete(
           (ignored, error) -> {
-            if (plugin.isEnabled()) commit.accept(error);
+            if (!plugin.isEnabled()) return;
+            if (plugin.getServer().getWorld(worldId) != world) {
+              commit.accept(new IllegalStateException("Destination world changed during refresh"));
+            } else commit.accept(error);
           });
     }
 
@@ -113,7 +123,7 @@ final class TravelChunks {
                     : ". " + failure));
   }
 
-  CompletableFuture<Chunk> load(World world, int x, int z) {
+  CompletableFuture<Chunk> load(World world, int x, int z, BooleanSupplier current) {
     var server = plugin.getServer();
     var id = world.getUID();
     // Check first. A non-generating load of a 26.3 chunk can return null
@@ -122,7 +132,7 @@ final class TravelChunks {
         world.getChunkGenerationStateAsync(x, z),
         server.getScheduler().getMainThreadExecutor(plugin),
         upgrade -> {
-          if (!plugin.isEnabled() || server.getWorld(id) != world) {
+          if (!plugin.isEnabled() || !current.getAsBoolean() || server.getWorld(id) != world) {
             return CompletableFuture.completedFuture(null);
           }
           return world.getChunkAtAsync(x, z, upgrade);
