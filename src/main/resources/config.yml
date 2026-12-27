@@ -1,5 +1,5 @@
 # Nexora configuration schema; managed by automatic migration.
-config-schema-version: 2
+config-schema-version: 3
 activation:
   # Legacy setting. Activation currently requires a named CLOCK.
   item: CLOCK
@@ -62,7 +62,7 @@ resource-pack:
     # AUTO: derive the host from the Minecraft connection (HTTP port must be reachable).
     # MANUAL: use public-url, including HTTPS via Caddy/reverse proxy.
     url-mode: MANUAL
-    public-url: "https://resources.iruixos.com/Nexora-Resources.zip"
+    public-url: "https://resources.iruixos.com/Nexora-EventHorizon-Pack.zip"
   delivery:
     send-on-join: true
     required: false

@@ -2,9 +2,11 @@ package com.iruixos.nexora;
 
 import org.bukkit.*;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 import java.io.File;
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** All world, sound and particle calls occur on the primary server thread. */
@@ -49,14 +51,26 @@ final class PortalEffects {
         Particle type=particle("ambient.particle",Particle.ENCHANT);
         int count=Math.max(0,Math.min(30,config.getInt("ambient.particles-per-cycle",4)));
         double range=Math.max(1,Math.min(128,config.getDouble("ambient.player-range",24)));
+        Predicate<UUID> audience = plugin.getServer().getPluginManager().isPluginEnabled("Superintendent")
+                ? SuperintendentEffects.audience(plugin.getServer()) : null;
         for(Gate gate:gates.get()){
             World world=gate.world();if(world==null||gate.cells.isEmpty())continue;
             // Avoid loading chunks solely to render decorative effects.
             String cell=gate.cells.get(random.nextInt(gate.cells.size()));int[] xyz=Gate.coords(cell);
             if(!world.isChunkLoaded(xyz[0]>>4,xyz[2]>>4))continue;
             Location location=new Location(world,xyz[0]+.5,xyz[1]+.5,xyz[2]+.5);
-            if(world.getPlayers().stream().noneMatch(p->p.getLocation().distanceSquared(location)<=range*range))continue;
-            world.spawnParticle(type,location,count,.45,.55,.45,.01);
+            if (audience == null) {
+                if (world.getPlayers().stream().anyMatch(p -> p.getLocation().distanceSquared(location) <= range * range))
+                    world.spawnParticle(type,location,count,.45,.55,.45,.01);
+            } else {
+                Collection<Player> receivers = world.getNearbyPlayers(location, range, player ->
+                        player.getLocation().distanceSquared(location) <= range * range
+                                && audience.test(player.getUniqueId()));
+                if (!receivers.isEmpty()) {
+                    type.builder().location(location).count(count).offset(.45,.55,.45).speed(.01)
+                            .force(false).receivers(receivers).spawn();
+                }
+            }
         }
     }
     private void burst(Location at,String prefix,Particle fallback){

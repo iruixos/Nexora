@@ -20,6 +20,7 @@ import java.sql.SQLException;
 import java.text.Normalizer;
 import java.util.*;
 import java.util.regex.Pattern;
+import java.util.concurrent.CompletableFuture;
 
 public final class NexoraPlugin extends JavaPlugin implements Listener, CommandExecutor, TabCompleter {
     private static final Pattern LEGACY_NAME_FORMAT = Pattern.compile("(?i)§[0-9A-FK-ORX]");
@@ -30,6 +31,7 @@ public final class NexoraPlugin extends JavaPlugin implements Listener, CommandE
     private final Map<String,NavigableMap<String,Gate>> members=new HashMap<>();
     private final Map<String,Set<Gate>> frames=new HashMap<>();
     private final Map<UUID,Map<Long,Set<Gate>>> worldChunks=new HashMap<>();
+    private final TravelChunks travelChunks=new TravelChunks(this);
     private final Map<UUID,UUID> pendingTravel=new HashMap<>();
     private org.bukkit.plugin.Plugin mamPlugin;
     private java.lang.reflect.Method mamMethod;
@@ -230,7 +232,7 @@ public final class NexoraPlugin extends JavaPlugin implements Listener, CommandE
                     :"§aTarget: "+gate.networkDisplay+" §7("+gate.id+") §7interior="+gate.cells.size());
         }
     }
-    @Override public void onDisable(){if(fallback!=null)fallback.reset();for(Player player:Bukkit.getOnlinePlayers())clearWaterPreview(player);if(resourcePack!=null)resourcePack.stop();if(waterFrame!=null)waterFrame.clear();if(horizon!=null)horizon.clear();if(effects!=null)effects.stop();if(store!=null)try{store.close();}catch(SQLException e){getLogger().warning(e.getMessage());}}
+    @Override public void onDisable(){pendingTravel.clear();if(fallback!=null)fallback.reset();for(Player player:Bukkit.getOnlinePlayers())clearWaterPreview(player);if(resourcePack!=null)resourcePack.stop();if(waterFrame!=null)waterFrame.clear();if(horizon!=null)horizon.clear();if(effects!=null)effects.stop();if(store!=null)try{store.close();}catch(SQLException e){getLogger().warning(e.getMessage());}}
     private void register(Gate gate){
         gates.put(gate.id,gate);
         var chunks=worldChunks.computeIfAbsent(gate.worldId,ignored->new HashMap<>());
@@ -355,37 +357,72 @@ public final class NexoraPlugin extends JavaPlugin implements Listener, CommandE
         if(target!=null)prepareTravel(p,source,target);
     }
     private void prepareTravel(Player player,Gate source,Gate target){
-        World world=target.world();
-        UUID playerId=player.getUniqueId(),request=UUID.randomUUID();
-        pendingTravel.put(playerId,request);
-        List<java.util.concurrent.CompletableFuture<Chunk>> chunks=new ArrayList<>();
-        try{
-            for(long key:target.arrivalChunks)if(!Gate.loaded(world,key))chunks.add(world.getChunkAtAsync((int)(key>>32),(int)key,false));
-            java.util.concurrent.CompletableFuture.allOf(chunks.toArray(java.util.concurrent.CompletableFuture[]::new))
-                .whenComplete((unused,failure)->onMain(()->{
-                    if(!request.equals(pendingTravel.get(playerId)))return;
-                    try{
-                        if(failure!=null || !player.isOnline() || player.isDead() || !player.hasPermission("nexora.use")
-                                || !source.contains(player.getLocation().getBlock()) || gates.get(source.id)!=source || !source.active()
-                                || gates.get(target.id)!=target){pendingTravel.remove(playerId,request);return;}
-                        validateGateIfLoaded(target);
-                        Location arrival=target.active() && target.appliedMode==mode && target.loaded()?target.arrival():null;
-                        if(arrival==null){pendingTravel.remove(playerId,request);player.sendMessage("§cDestination unavailable or its exit is blocked.");return;}
-                        arrival.setPitch(player.getLocation().getPitch());
-                        Location departure=player.getLocation().clone();
-                        // The receiving chunk is loaded. Commit on this tick while the exit is still valid.
-                        boolean moved=player.teleport(arrival,org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN);
-                        if(!pendingTravel.remove(playerId,request) || !moved || !player.isOnline())return;
-                        Location actual=player.getLocation();
-                        if(actual.getWorld()!=arrival.getWorld() || actual.distanceSquared(arrival)>0.000001)return;
-                        cooldowns.put(playerId,System.currentTimeMillis()+Math.max(0,getConfig().getLong("teleportation.cooldown-seconds",3))*1000L);
-                        effects.teleport(departure,actual);
-                    }catch(RuntimeException ex){pendingTravel.remove(playerId,request);getLogger().warning("Travel failed: "+ex.getMessage());}
-                }));
-        }catch(RuntimeException ex){pendingTravel.remove(playerId,request);getLogger().warning("Could not load exit: "+ex.getMessage());}
+        UUID request=UUID.randomUUID();
+        pendingTravel.put(player.getUniqueId(),request);
+        loadDestination(player,source,target,request,true);
     }
-    private void onMain(Runnable action){
-        if(isEnabled())getServer().getScheduler().runTask(this,action);
+    private void loadDestination(Player player,Gate source,Gate target,UUID request,boolean recheck){
+        World world=target.world();
+        var trip=travelChunks.begin(world);
+        List<CompletableFuture<Void>> chunks=new ArrayList<>();
+        try{
+            for(long key:target.arrivalChunks){
+                int x=(int)(key>>32),z=(int)key;
+                if(!trip.rememberIfLoaded(x,z)){
+                    chunks.add(travelChunks.load(world,x,z).thenAccept(chunk->{
+                        if(chunk!=null)trip.remember(x,z);
+                    }));
+                }
+            }
+            trip.finish(CompletableFuture.allOf(chunks.toArray(CompletableFuture[]::new)),
+                    failure->finishTravel(player,source,target,request,recheck,failure));
+        }catch(RuntimeException ex){
+            pendingTravel.remove(player.getUniqueId(),request);
+            getLogger().warning("Could not load exit: "+ex.getMessage());
+            player.sendMessage("§cCould not load the destination gate chunks.");
+        }
+    }
+    private void finishTravel(Player player,Gate source,Gate target,UUID request,boolean recheck,Throwable failure){
+        UUID playerId=player.getUniqueId();
+        if(!request.equals(pendingTravel.get(playerId)))return;
+        try{
+            if(!player.isOnline() || player.isDead() || !player.hasPermission("nexora.use")
+                    || !source.contains(player.getLocation().getBlock()) || gates.get(source.id)!=source || !source.active()
+                    || gates.get(target.id)!=target || target.removing()){
+                pendingTravel.remove(playerId,request);return;
+            }
+            World world=target.world();
+            // One side of a gate may temporarily read as PARTIAL while its
+            // neighbour upgrades. Recheck once before refusing the trip.
+            if(failure==null && world!=null && recheck && !target.loaded()){
+                loadDestination(player,source,target,request,false);return;
+            }
+            if(failure!=null || !target.loaded()){
+                pendingTravel.remove(playerId,request);
+                travelChunks.warnUnavailable("gate "+target.id+" in world "+target.worldId,failure);
+                player.sendMessage("§cCould not load the destination gate chunks.");return;
+            }
+            validateGateIfLoaded(target);
+            if(!target.active() || target.appliedMode!=mode){
+                pendingTravel.remove(playerId,request);player.sendMessage("§cThe destination gate is inactive.");return;
+            }
+            Location arrival=target.arrival();
+            if(arrival==null && recheck && target.arrivalChunks.stream().anyMatch(key->!Gate.loaded(world,key))){
+                loadDestination(player,source,target,request,false);return;
+            }
+            if(arrival==null){
+                pendingTravel.remove(playerId,request);player.sendMessage("§cNo safe exit was found at the destination gate.");return;
+            }
+            arrival.setPitch(player.getLocation().getPitch());
+            Location departure=player.getLocation().clone();
+            // The receiving chunk is loaded. Commit on this tick while the exit is still valid.
+            boolean moved=player.teleport(arrival,org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN);
+            if(!pendingTravel.remove(playerId,request) || !moved || !player.isOnline())return;
+            Location actual=player.getLocation();
+            if(actual.getWorld()!=arrival.getWorld() || actual.distanceSquared(arrival)>0.000001)return;
+            cooldowns.put(playerId,System.currentTimeMillis()+Math.max(0,getConfig().getLong("teleportation.cooldown-seconds",3))*1000L);
+            effects.teleport(departure,actual);
+        }catch(RuntimeException ex){pendingTravel.remove(playerId,request);getLogger().warning("Travel failed: "+ex.getMessage());}
     }
     @EventHandler(priority=EventPriority.HIGH,ignoreCancelled=true)
     public void onBreak(BlockBreakEvent e){

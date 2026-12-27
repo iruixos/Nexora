@@ -10,6 +10,20 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.IDN;
 import java.net.URI;
+import java.nio.channels.Channels;
+import java.nio.channels.FileChannel;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.Arrays;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Consumer;
+import java.util.zip.ZipFile;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -24,8 +38,10 @@ import java.util.concurrent.Executors;
  * Never exposes arbitrary files or a directory listing.
  */
 final class NexoraResourcePack {
-    static final java.util.UUID PACK_ID=java.util.UUID.fromString("dac80b2b-eacb-4529-8498-5a59d9fbe42c");
+    static final UUID PACK_ID=UUID.fromString("dac80b2b-eacb-4529-8498-5a59d9fbe42c");
     private static final String PACK_NAME = "Nexora-Resources.zip";
+    // The stock ZIP is byte-identical in releases 1.3.1 through 1.3.4.
+    private static final String STOCK_97_SHA256 = "47303f5b28fe0ec35eaf7153551c2d05d65f7db7c09ca7412c94a14c0a656e5f";
     private static final String LEGACY_PACK_NAME = "Nexora-EventHorizon-Pack.zip";
     private final JavaPlugin plugin;
     private HttpServer server;
@@ -39,59 +55,125 @@ final class NexoraResourcePack {
         this.plugin = plugin;
     }
 
+    private static Path installedPack(Path directory) {
+        Path active = directory.resolve(PACK_NAME);
+        return Files.notExists(active) ? directory.resolve(LEGACY_PACK_NAME) : active;
+    }
+
+    private static boolean previousStock(byte[] contents) throws NoSuchAlgorithmException {
+        return STOCK_97_SHA256.equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(contents)));
+    }
+
+    static boolean usesStockPack(Path directory) throws IOException, NoSuchAlgorithmException {
+        Path source = installedPack(directory);
+        if (Files.notExists(source)) return true;
+        if (!Files.isRegularFile(source) || Files.size(source) > 32L * 1024 * 1024) return false;
+        byte[] contents = Files.readAllBytes(source);
+        if (previousStock(contents)) return true;
+        try (var bundled = NexoraResourcePack.class.getResourceAsStream("/" + PACK_NAME)) {
+            if (bundled == null) throw new IOException("Bundled resource pack is missing");
+            return Arrays.equals(contents, bundled.readAllBytes());
+        }
+    }
+
+    static byte[] installPack(Path directory, byte[] bundled, Consumer<String> report) throws IOException, NoSuchAlgorithmException {
+        Files.createDirectories(directory);
+        Path active = directory.resolve(PACK_NAME);
+        Path legacy = directory.resolve(LEGACY_PACK_NAME);
+        Path source = installedPack(directory);
+        byte[] selected = bundled;
+        if (Files.exists(source)) {
+            if (Files.size(source) < 1 || Files.size(source) > 32L * 1024 * 1024) {
+                throw new IOException("Resource-pack ZIP is empty or exceeds 32 MiB.");
+            }
+            try (var archive = new ZipFile(source.toFile())) {
+                if (archive.getEntry("pack.mcmeta") == null) throw new IOException("Resource-pack ZIP has no pack.mcmeta at its root.");
+            }
+            byte[] existing = Files.readAllBytes(source);
+            if (!Arrays.equals(existing, bundled)) {
+                if (previousStock(existing)) {
+                    backupPack(source, existing);
+                    report.accept("Recognized the prior Nexora stock pack and backed it up before upgrading.");
+                } else {
+                    // Administrators may keep the stock paths and models in their own pack.
+                    selected = existing;
+                    report.accept("Keeping the installed custom resource pack.");
+                }
+            }
+            if (!source.equals(active) || !Arrays.equals(existing, selected)) writePack(active, selected, source);
+        } else {
+            writePack(active, selected, null);
+            report.accept("Installed bundled Nexora resource pack.");
+        }
+        if (Files.exists(legacy)) {
+            if (Files.size(legacy) > 32L * 1024 * 1024) {
+                report.accept("Leaving oversized legacy resource pack at " + legacy);
+            } else {
+                backupPack(legacy, Files.readAllBytes(legacy));
+                Files.delete(legacy);
+            }
+        }
+        return selected;
+    }
+
+    private static void backupPack(Path source, byte[] contents) throws IOException, NoSuchAlgorithmException {
+        String name = source.getFileName().toString();
+        String stem = name.substring(0, name.length() - ".zip".length());
+        Path backup = source.resolveSibling(stem + ".previous.zip");
+        if (Files.exists(backup) && !sameContents(backup, contents)) {
+            var digest = MessageDigest.getInstance("SHA-256").digest(contents);
+            backup = source.resolveSibling(stem + ".previous-" + HexFormat.of().formatHex(digest) + ".zip");
+        }
+        if (Files.notExists(backup)) writePack(backup, contents, source);
+        else if (!sameContents(backup, contents))
+            throw new IOException("Resource pack backup has unexpected contents: " + backup);
+    }
+
+    private static boolean sameContents(Path file, byte[] contents) throws IOException {
+        return Files.size(file) == contents.length && Arrays.equals(Files.readAllBytes(file), contents);
+    }
+
+    private static void writePack(Path target, byte[] contents, Path permissionSource) throws IOException {
+        // Fresh files use normal creation permissions. Replacements and backups inherit the source's
+        // POSIX mode, including for read-only originals and servers with a more restrictive umask.
+        Path temp = target.resolveSibling(".nexora-pack-" + UUID.randomUUID() + ".tmp");
+        var attributes = new FileAttribute<?>[0];
+        Set<PosixFilePermission> permissions = null;
+        if (permissionSource != null && Files.getFileAttributeView(permissionSource,
+                PosixFileAttributeView.class) != null) {
+            permissions = Files.getPosixFilePermissions(permissionSource);
+            attributes = new FileAttribute<?>[]{
+                    PosixFilePermissions.asFileAttribute(permissions)};
+        }
+        var channel = FileChannel.open(temp, Set.of(
+                StandardOpenOption.WRITE, StandardOpenOption.CREATE_NEW), attributes);
+        try {
+            try (var stream = Channels.newOutputStream(channel)) {
+                if (permissions != null) Files.setPosixFilePermissions(temp, permissions);
+                stream.write(contents);
+            }
+            try {
+                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE,
+                        StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                // The file is fully written and closed before this same-directory replacement.
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
     void start() {
         if (!plugin.getConfig().getBoolean("resource-pack.enabled", true)) return;
         Path directory = plugin.getDataFolder().toPath().resolve("resourcepack");
-        Path zip = directory.resolve(PACK_NAME);
         try {
-            Files.createDirectories(directory);
-            // Install the optimized pack supplied with this release.
-            // Preserve the previous file as a backup before changing its contents.
-            Path legacy = directory.resolve(LEGACY_PACK_NAME);
-            if (Files.notExists(zip) && Files.exists(legacy)) {
-                // Keep the original filename as a legacy HTTP alias during migration.
-                // Copy instead of moving so older clients/configured URLs still work.
-                plugin.getLogger().info("Migrating previous Nexora resource pack to " + PACK_NAME);
-            }
-            byte[] bundledBytes;
-            try (java.io.InputStream stream = plugin.getResource(PACK_NAME)) {
+            byte[] bundled;
+            try (var stream = plugin.getResource(PACK_NAME)) {
                 if (stream == null) throw new IOException("Bundled resource pack is missing.");
-                bundledBytes = stream.readAllBytes();
+                bundled = stream.readAllBytes();
             }
-            if (Files.notExists(zip)) {
-                Files.write(zip, bundledBytes);
-                plugin.getLogger().info("Installed optimized Nexora resource pack: " + zip);
-            } else {
-                boolean nexoraPack;
-                try (java.util.zip.ZipFile archive = new java.util.zip.ZipFile(zip.toFile())) {
-                    nexoraPack = archive.getEntry("assets/nexora/models/item/water_curtain.json") != null;
-                }
-                if (nexoraPack && !java.util.Arrays.equals(Files.readAllBytes(zip), bundledBytes)) {
-                    Path backup = directory.resolve("Nexora-Resources.previous.zip");
-                    Files.copy(zip, backup, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                    Files.write(zip, bundledBytes);
-                    plugin.getLogger().info("Updated Nexora resource pack; previous ZIP backed up as " + backup.getFileName());
-                } else if (!nexoraPack) {
-                    plugin.getLogger().warning("Existing Nexora-Resources.zip is custom/unrecognized; keeping it unchanged.");
-                }
-            }
-            // One-time backup of the previous generated pack name, then remove
-            // the obsolete active ZIP so there is only one authoritative pack.
-            if (Files.exists(legacy)) {
-                Path legacyBackup = directory.resolve("Nexora-EventHorizon-Pack.previous.zip");
-                Files.copy(legacy, legacyBackup, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                Files.delete(legacy);
-                plugin.getLogger().info("Archived obsolete resource pack as " + legacyBackup.getFileName());
-            }
-            byte[] contents = Files.readAllBytes(zip);
-            if (contents.length == 0 || contents.length > 32 * 1024 * 1024) {
-                throw new IOException("Resource-pack ZIP is empty or exceeds 32 MiB.");
-            }
-            try (java.util.zip.ZipFile archive = new java.util.zip.ZipFile(zip.toFile())) {
-                if (archive.getEntry("pack.mcmeta") == null) {
-                    throw new IOException("Resource-pack ZIP has no pack.mcmeta at its root.");
-                }
-            }
+            byte[] contents = installPack(directory, bundled, plugin.getLogger()::info);
             sha1 = MessageDigest.getInstance("SHA-1").digest(contents);
             String bind = plugin.getConfig().getString("resource-pack.hosting.bind-address", "0.0.0.0");
             int port = plugin.getConfig().getInt("resource-pack.hosting.port", 25778);
@@ -101,10 +183,10 @@ final class NexoraResourcePack {
             if (!autoUrl && !"MANUAL".equalsIgnoreCase(mode)) {
                 throw new IOException("resource-pack.hosting.url-mode must be AUTO or MANUAL");
             }
-            publicUrl = plugin.getConfig().getString("resource-pack.hosting.public-url", "https://resources.iruixos.com/Nexora-Resources.zip");
+            publicUrl = plugin.getConfig().getString("resource-pack.hosting.public-url");
             if (publicUrl != null) publicUrl = publicUrl.trim();
             if (!autoUrl && !validUrl(publicUrl)) {
-                plugin.getLogger().warning("MANUAL mode requires a valid HTTP/HTTPS public-url ending in /" + PACK_NAME);
+                plugin.getLogger().warning("MANUAL mode requires an HTTP/HTTPS public-url with path /" + PACK_NAME + " or /" + LEGACY_PACK_NAME);
                 publicUrl = null;
             }
             if (!plugin.getConfig().getBoolean("resource-pack.hosting.enabled", true)) {
