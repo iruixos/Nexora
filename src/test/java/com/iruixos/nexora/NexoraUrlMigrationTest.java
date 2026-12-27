@@ -214,4 +214,44 @@ final class NexoraUrlMigrationTest {
     assertEquals(future, Files.readString(configFile()));
     assertTrue(backups().isEmpty());
   }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "networks: false",
+        "activation:\n  minimum-activation-blocks: -1",
+        "config-schema-version: '3'",
+        "portal:\n  render-mode: LIST",
+        "networks:\n  require-authorization-to-join: 'false'",
+        "teleportation:\n  cooldown-seconds: -1",
+        "portal:\n  max-interior-blocks: 1",
+        "resource-pack:\n  hosting: true",
+        "resource-pack:\n  fallback:\n    view-distance: .nan",
+        "networks:\n  default-routing: RANDOMLY"
+      })
+  void invalidSettingsCannotBeOverwrittenWithDefaults(String yaml) throws Exception {
+    Files.writeString(configFile(), yaml);
+    assertFalse(
+        ConfigMigration.migrate(
+            configFile().toFile(), defaults(), Logger.getLogger("NexoraConfigTest")));
+    assertEquals(yaml, Files.readString(configFile()));
+    assertTrue(backups().isEmpty());
+  }
+
+  @Test
+  void freshExternalDeliveryAvoidsListenerAndPreservesExistingHostingChoices() throws Exception {
+    String enabled = "resource-pack.hosting.enabled";
+    assertFalse(defaults().getBoolean(enabled));
+    var old = oldConfig();
+    old.set(enabled, null);
+    old.set(MODE, "AUTO");
+    old.save(configFile().toFile());
+    migrate();
+    assertTrue(readConfig().getBoolean(enabled));
+    old.set(enabled, false);
+    old.set(MODE, "MANUAL");
+    old.save(configFile().toFile());
+    migrate();
+    assertFalse(readConfig().getBoolean(enabled));
+  }
 }

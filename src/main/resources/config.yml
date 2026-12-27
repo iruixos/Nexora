@@ -20,8 +20,7 @@ portal:
   #   AZURE_SKY         - Light blue with slow white and silver currents.
   #   PEARL_LAGOON      - Seafoam green with pearlescent shimmer.
   #   BUBBLING_POOL     - Calm clear-blue water with gently rising bubbles.
-  # Default: CRYSTAL_SPRING. Restart Paper after changing this setting.
-  # Existing config.yml files: add this option manually; omitted means CRYSTAL_SPRING.
+  # Default: CRYSTAL_SPRING. Use /nexora reload after changing this setting.
   texture: CRYSTAL_SPRING
   max-interior-blocks: 225
   # Reserved. Only vertical frames are supported.
@@ -56,7 +55,8 @@ teleportation:
 resource-pack:
   enabled: true
   hosting:
-    enabled: true
+    # Enable only for AUTO delivery or a server / proxy using the built-in listener.
+    enabled: false
     bind-address: "0.0.0.0"
     port: 25778
     # AUTO: derive the host from the Minecraft connection (HTTP port must be reachable).
@@ -67,7 +67,6 @@ resource-pack:
     send-on-join: true
     required: false
     prompt: "Download Nexora's animated portal textures?"
-
 
   # Client-only 1.2.3-style water portal for players without the Nexora pack.
   # No real water blocks are placed on the server.

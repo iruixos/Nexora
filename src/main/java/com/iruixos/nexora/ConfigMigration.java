@@ -52,6 +52,9 @@ final class ConfigMigration {
                 + " is newer than this plugin supports; leaving config.yml unchanged.");
         return true;
       }
+      // Never replace a malformed scalar parent with a default section.
+      ConfigFiles.checkTypes(existing, defaults);
+      ConfigFiles.validate(existing);
       Path original = file.toPath().toAbsolutePath();
       boolean legacyWater = schema == 0 && !existing.contains("portal.render-mode", true);
       String previousUrl = existing.getString(PUBLIC_URL, OLD_STOCK_URL);
@@ -60,7 +63,9 @@ final class ConfigMigration {
         if (defaults.isConfigurationSection(key)) continue;
         // Check explicit keys, not inherited defaults, to avoid silently omitting values.
         if (!existing.contains(key, true)) {
-          existing.set(key, defaults.get(key));
+          // Pre-1.4 configurations inherited an enabled listener. Keep that choice
+          // for upgrades, especially reverse proxies and AUTO URLs.
+          existing.set(key, key.equals("resource-pack.hosting.enabled") ? true : defaults.get(key));
           added.add(key);
         }
       }

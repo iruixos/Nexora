@@ -28,6 +28,7 @@ public final class NexoraPlugin extends JavaPlugin
   private GateStore store;
   private PortalEffects effects;
   private Gate.Mode mode;
+  private ConfigFiles files;
   private GateRegistry registry;
   private GateTravel travel;
   private org.bukkit.plugin.Plugin mamPlugin;
@@ -57,13 +58,23 @@ public final class NexoraPlugin extends JavaPlugin
     return mode == Gate.Mode.EVENT_HORIZON;
   }
 
-  private Gate.Mode configuredMode() {
-    String raw = getConfig().getString("portal.render-mode", "WATER");
-    try {
-      return Gate.Mode.valueOf(raw.strip().toUpperCase(Locale.ROOT));
-    } catch (IllegalArgumentException ex) {
-      throw new IllegalArgumentException("portal.render-mode must be WATER or EVENT_HORIZON");
-    }
+  @Override
+  public org.bukkit.configuration.file.FileConfiguration getConfig() {
+    return files == null ? super.getConfig() : files.config();
+  }
+
+  @Override
+  public void reloadConfig() {
+    ConfigFiles next = ConfigFiles.read(this);
+    effects.configure(next.effects());
+    files = next;
+    mode = next.mode();
+    if (registry == null) return;
+    for (Player player : Bukkit.getOnlinePlayers()) clearWaterPreview(player);
+    waterFrame.clear();
+    horizon.clear();
+    validateLoadedGates();
+    fallback.tick();
   }
 
   public boolean isGateInterior(Block block) {
@@ -159,18 +170,18 @@ public final class NexoraPlugin extends JavaPlugin
       getServer().getPluginManager().disablePlugin(this);
       return;
     }
-    reloadConfig();
     try {
-      mode = configuredMode();
+      if (!getDataFolder().toPath().resolve("effects.yml").toFile().isFile())
+        saveResource("effects.yml", false);
+      effects = new PortalEffects(this, this::activeGates);
+      reloadConfig();
       store = new GateStore(getDataFolder().toPath().resolve("gates.db"));
       registry = store.registry;
     } catch (Exception e) {
-      getLogger().severe("Could not load portal database: " + e.getMessage());
+      getLogger().severe("Could not load Nexora: " + e.getMessage());
       getServer().getPluginManager().disablePlugin(this);
       return;
     }
-    effects = new PortalEffects(this, () -> List.copyOf(activeGates()));
-    effects.start();
     travel = new GateTravel(this, registry, effects);
     getServer().getPluginManager().registerEvents(travel, this);
     waterFrame = new WaterFrameExperiment(this);
@@ -385,20 +396,11 @@ public final class NexoraPlugin extends JavaPlugin
       p.sendMessage("§cInvalid gate name.");
       return;
     }
-    String configuredBlock = getConfig().getString("activation.activation-block", "EMERALD_BLOCK");
-    Material activationBlock =
-        Material.matchMaterial(configuredBlock == null ? "" : configuredBlock);
-    if (activationBlock == null || !activationBlock.isBlock() || !activationBlock.isSolid()) {
-      p.sendMessage(
-          "§cNexora configuration error: invalid activation block. Contact an administrator.");
-      getLogger().warning("Invalid activation.activation-block: " + configuredBlock);
-      return;
-    }
     FrameDetector.Frame frame =
         FrameDetector.detect(
             start,
             getConfig().getInt("portal.max-interior-blocks", 225),
-            activationBlock,
+            files.activation(),
             getConfig().getInt("activation.minimum-activation-blocks", 2));
     if (frame == null) return;
     e.setCancelled(true);
@@ -1089,18 +1091,14 @@ public final class NexoraPlugin extends JavaPlugin
             sender.sendMessage("§cNo permission.");
             return true;
           }
-          reloadConfig();
           try {
-            mode = configuredMode();
+            reloadConfig();
           } catch (IllegalArgumentException invalid) {
-            getConfig().set("portal.render-mode", mode.name());
-            throw invalid;
+            getLogger().warning("Reload rejected: " + invalid.getMessage());
+            sender.sendMessage(
+                "§cReload rejected. Previous settings retained. Check the server log.");
+            return true;
           }
-          effects.reload();
-          waterFrame.clear();
-          horizon.clear();
-          validateLoadedGates();
-          fallback.tick();
           sender.sendMessage(
               "§aConfiguration and effects reloaded. Pack enablement, hosting URL, port and pack file changes take effect on restart.");
         }

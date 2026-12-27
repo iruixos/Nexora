@@ -1,7 +1,7 @@
 package com.iruixos.nexora;
 
-import java.io.File;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import org.bukkit.*;
@@ -9,25 +9,43 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 
-/** All world, sound and particle calls occur on the primary server thread. */
+/** Resolve effect names once per reload. All Bukkit calls run on the primary thread. */
 final class PortalEffects {
   private final NexoraPlugin plugin;
   private final SuperintendentEffects preferences;
-  private final Supplier<List<Gate>> gates;
-  private YamlConfiguration config;
+  private final Supplier<Collection<Gate>> gates;
   private BukkitTask ambientTask;
-  private final Random random = new Random();
+  private Settings settings;
 
-  PortalEffects(NexoraPlugin plugin, Supplier<List<Gate>> gates) {
+  private record Burst(Particle type, int count) {
+    void show(Location at) {
+      if (at == null || count == 0) return;
+      at.getWorld().spawnParticle(type, at.clone().add(0, 1, 0), count, .55, .9, .55, .07);
+    }
+  }
+
+  private record Cue(Sound sound, float volume, float pitch) {
+    void play(Location at) {
+      if (at != null && volume > 0) at.getWorld().playSound(at, sound, volume, pitch);
+    }
+  }
+
+  private record Settings(
+      Particle ambient,
+      int count,
+      double range,
+      Burst activate,
+      Burst deactivate,
+      Burst departure,
+      Burst arrival,
+      Cue on,
+      Cue off,
+      Cue travel) {}
+
+  PortalEffects(NexoraPlugin plugin, Supplier<Collection<Gate>> gates) {
     this.plugin = plugin;
     this.preferences = new SuperintendentEffects(plugin.getLogger());
     this.gates = gates;
-  }
-
-  void start() {
-    File file = new File(plugin.getDataFolder(), "effects.yml");
-    if (!file.exists()) plugin.saveResource("effects.yml", false);
-    reload();
   }
 
   void stop() {
@@ -37,32 +55,67 @@ final class PortalEffects {
     }
   }
 
-  void reload() {
-    stop();
-    config = YamlConfiguration.loadConfiguration(new File(plugin.getDataFolder(), "effects.yml"));
-    if (!config.getBoolean("ambient.enabled", true)) return;
+  void configure(YamlConfiguration config) {
+    Settings next =
+        new Settings(
+            particle(config, "ambient.particle", Particle.ENCHANT),
+            Math.clamp(config.getInt("ambient.particles-per-cycle", 4), 0, 30),
+            Math.clamp(config.getDouble("ambient.player-range", 24), 1, 128),
+            burst(config, "activation.particles", Particle.END_ROD),
+            burst(config, "deactivation.particles", Particle.SMOKE),
+            burst(config, "teleport.departure", Particle.PORTAL),
+            burst(config, "teleport.arrival", Particle.END_ROD),
+            cue(config, "activation.sound", Sound.BLOCK_BEACON_ACTIVATE),
+            cue(config, "deactivation.sound", Sound.BLOCK_BEACON_DEACTIVATE),
+            cue(config, "teleport.sound", Sound.ENTITY_ENDERMAN_TELEPORT));
     long interval = Math.max(5, config.getLong("ambient.interval-ticks", 20));
-    ambientTask =
-        plugin.getServer().getScheduler().runTaskTimer(plugin, this::ambient, interval, interval);
+    BukkitTask replacement =
+        config.getBoolean("ambient.enabled", true) && next.count > 0
+            ? plugin
+                .getServer()
+                .getScheduler()
+                .runTaskTimer(plugin, this::ambient, interval, interval)
+            : null;
+    stop();
+    settings = next;
+    ambientTask = replacement;
   }
 
-  private Particle particle(String path, Particle fallback) {
+  private Burst burst(YamlConfiguration config, String path, Particle fallback) {
+    int count =
+        config.getBoolean(path + ".enabled", true)
+            ? Math.clamp(config.getInt(path + ".count", 24), 0, 200)
+            : 0;
+    return new Burst(particle(config, path + ".particle", fallback), count);
+  }
+
+  private Cue cue(YamlConfiguration config, String path, Sound fallback) {
+    float volume =
+        config.getBoolean(path + ".enabled", true)
+            ? (float) Math.clamp(config.getDouble(path + ".volume", .6), 0, 4)
+            : 0;
+    float pitch = (float) Math.clamp(config.getDouble(path + ".pitch", 1.2), .5, 2);
+    return new Cue(sound(config, path + ".type", fallback), volume, pitch);
+  }
+
+  private Particle particle(YamlConfiguration config, String path, Particle fallback) {
     String name = config.getString(path, fallback.name());
     try {
-      return Particle.valueOf(name.toUpperCase(Locale.ROOT));
-    } catch (IllegalArgumentException ex) {
-      plugin.getLogger().warning("Invalid particle at " + path + ": " + name);
-      return fallback;
+      Particle result = Particle.valueOf(name.strip().toUpperCase(Locale.ROOT));
+      if (result.getDataType() == Void.class) return result;
+    } catch (IllegalArgumentException invalid) {
+      // Unknown names and data-bearing particles cannot be sent without extra settings.
     }
+    plugin
+        .getLogger()
+        .warning("Unsupported particle at " + path + ": " + name + ". Using " + fallback);
+    return fallback;
   }
 
-  /** Resolve legacy uppercase sound names and namespaced registry keys without OldEnum APIs. */
-  private Sound sound(String path, Sound fallback) {
+  private Sound sound(YamlConfiguration config, String path, Sound fallback) {
     String configured = config.getString(path);
     if (configured == null || configured.isBlank()) return fallback;
     String value = configured.strip().toLowerCase(Locale.ROOT);
-    // Existing effects.yml values use ENTITY_ENDERMAN_TELEPORT; registry keys use
-    // minecraft:entity.enderman.teleport. Already-namespaced keys are accepted too.
     if (!value.contains(":")) value = "minecraft:" + value.replace('_', '.');
     NamespacedKey key = NamespacedKey.fromString(value);
     Sound result = key == null ? null : Registry.SOUNDS.get(key);
@@ -74,90 +127,61 @@ final class PortalEffects {
   }
 
   private void ambient() {
-    Particle type = particle("ambient.particle", Particle.ENCHANT);
-    int count = Math.max(0, Math.min(30, config.getInt("ambient.particles-per-cycle", 4)));
-    double range = Math.max(1, Math.min(128, config.getDouble("ambient.player-range", 24)));
+    var active = gates.get();
+    if (active.isEmpty() || settings.count == 0) return;
+    double range = settings.range;
     Predicate<UUID> audience = preferences.audience(plugin.getServer());
-    for (Gate gate : gates.get()) {
+    for (Gate gate : active) {
       World world = gate.world();
-      if (world == null || gate.cells.isEmpty()) continue;
-      // Avoid loading chunks solely to render decorative effects.
-      Cell xyz = gate.cells.get(random.nextInt(gate.cells.size()));
-      if (!world.isChunkLoaded(xyz.x() >> 4, xyz.z() >> 4)) continue;
-      Location location = new Location(world, xyz.x() + .5, xyz.y() + .5, xyz.z() + .5);
-      if (audience == null) {
-        if (world.getPlayers().stream()
-            .anyMatch(p -> p.getLocation().distanceSquared(location) <= range * range))
-          world.spawnParticle(type, location, count, .45, .55, .45, .01);
-      } else {
-        Collection<Player> receivers =
-            world.getNearbyPlayers(
-                location,
-                range,
-                player ->
-                    player.getLocation().distanceSquared(location) <= range * range
-                        && audience.test(player.getUniqueId()));
-        if (!receivers.isEmpty()) {
-          type.builder()
-              .location(location)
-              .count(count)
-              .offset(.45, .55, .45)
-              .speed(.01)
-              .force(false)
-              .receivers(receivers)
-              .spawn();
-        }
+      if (world == null) continue;
+      Cell cell = gate.cells.get(ThreadLocalRandom.current().nextInt(gate.cells.size()));
+      if (!Gate.loaded(world, cell.chunk())) continue;
+      Location location = new Location(world, cell.x() + .5, cell.y() + .5, cell.z() + .5);
+      Collection<Player> receivers =
+          world.getNearbyPlayers(
+              location,
+              range,
+              player ->
+                  player.getLocation().distanceSquared(location) <= range * range
+                      && (audience == null || audience.test(player.getUniqueId())));
+      if (!receivers.isEmpty()) {
+        settings
+            .ambient
+            .builder()
+            .location(location)
+            .count(settings.count)
+            .offset(.45, .55, .45)
+            .speed(.01)
+            .force(false)
+            .receivers(receivers)
+            .spawn();
       }
     }
   }
 
-  private void burst(Location at, String prefix, Particle fallback) {
-    if (at == null || at.getWorld() == null || !config.getBoolean(prefix + ".enabled", true))
-      return;
-    int count = Math.max(0, Math.min(200, config.getInt(prefix + ".count", 24)));
-    at.getWorld()
-        .spawnParticle(
-            particle(prefix + ".particle", fallback),
-            at.clone().add(0, 1, 0),
-            count,
-            .55,
-            .9,
-            .55,
-            .07);
-  }
-
-  private void play(Location at, String prefix, Sound fallback) {
-    if (at == null || at.getWorld() == null || !config.getBoolean(prefix + ".enabled", true))
-      return;
-    float volume = (float) Math.max(0, Math.min(4, config.getDouble(prefix + ".volume", .6)));
-    float pitch = (float) Math.max(.5, Math.min(2, config.getDouble(prefix + ".pitch", 1.2)));
-    at.getWorld().playSound(at, sound(prefix + ".type", fallback), volume, pitch);
-  }
-
   private Location centre(Gate gate) {
     World w = gate.world();
-    if (w == null || gate.cells.isEmpty()) return null;
+    if (w == null) return null;
     Location at = new Location(w, gate.centerX, gate.centerY, gate.centerZ);
-    if (!w.isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4)) return null;
-    return at;
+    return w.isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4) ? at : null;
   }
 
   void activation(Gate gate) {
     Location at = centre(gate);
-    burst(at, "activation.particles", Particle.END_ROD);
-    play(at, "activation.sound", Sound.BLOCK_BEACON_ACTIVATE);
+    settings.activate.show(at);
+    settings.on.play(at);
   }
 
   void deactivation(Gate gate) {
     Location at = centre(gate);
-    burst(at, "deactivation.particles", Particle.SMOKE);
-    play(at, "deactivation.sound", Sound.BLOCK_BEACON_DEACTIVATE);
+    settings.deactivate.show(at);
+    settings.off.play(at);
   }
 
   void teleport(Location from, Location to) {
-    burst(from, "teleport.departure", Particle.PORTAL);
-    burst(to, "teleport.arrival", Particle.END_ROD);
-    play(from, "teleport.sound", Sound.ENTITY_ENDERMAN_TELEPORT);
-    play(to, "teleport.sound", Sound.ENTITY_ENDERMAN_TELEPORT);
+    settings.departure.show(from);
+    settings.arrival.show(to);
+    settings.travel.play(from);
+    settings.travel.play(to);
   }
 }
