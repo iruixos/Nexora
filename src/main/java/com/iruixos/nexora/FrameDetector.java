@@ -7,49 +7,45 @@ import org.bukkit.block.BlockFace;
 
 /** Bounded flood fill in either vertical plane. Never loads arbitrary chunks. */
 final class FrameDetector {
+  private static final List<BlockFace> ACROSS_X =
+      List.of(BlockFace.EAST, BlockFace.WEST, BlockFace.UP, BlockFace.DOWN);
+  private static final List<BlockFace> ACROSS_Z =
+      List.of(BlockFace.NORTH, BlockFace.SOUTH, BlockFace.UP, BlockFace.DOWN);
+
   record Frame(String plane, List<Block> interior) {}
 
   static Frame detect(Block clicked, int maxCells, Material activation, int minimum) {
-    for (String plane : List.of("X", "Z")) {
-      Frame f = scan(clicked, plane, maxCells, activation, minimum);
-      if (f != null) return f;
-    }
-    return null;
+    if (!loaded(clicked) || !replaceable(clicked.getType()) || maxCells < 2) return null;
+    Frame frame = scan(clicked, "X", maxCells, activation, minimum);
+    return frame != null ? frame : scan(clicked, "Z", maxCells, activation, minimum);
   }
 
   private static Frame scan(
       Block start, String plane, int limit, Material activation, int minimum) {
-    if (!loaded(start) || !replaceable(start)) return null;
-    BlockFace[] directions =
-        plane.equals("X")
-            ? new BlockFace[] {BlockFace.EAST, BlockFace.WEST, BlockFace.UP, BlockFace.DOWN}
-            : new BlockFace[] {BlockFace.NORTH, BlockFace.SOUTH, BlockFace.UP, BlockFace.DOWN};
-    Set<String> visited = new HashSet<>(), boundary = new HashSet<>();
-    ArrayDeque<Block> pending = new ArrayDeque<>();
+    List<BlockFace> directions = plane.equals("X") ? ACROSS_X : ACROSS_Z;
+    Set<Cell> visited = new HashSet<>();
     List<Block> inside = new ArrayList<>();
-    pending.add(start);
+    inside.add(start);
+    visited.add(Cell.of(start));
     int activationCount = 0;
-    while (!pending.isEmpty()) {
-      Block b = pending.removeFirst();
-      String key = Gate.key(b);
-      if (!visited.add(key)) continue;
-      if (!loaded(b) || !replaceable(b)) return null;
-      inside.add(b);
-      if (inside.size() > limit) return null;
+    // The growing result is also the queue. Visit each shared edge only once.
+    for (int i = 0; i < inside.size(); i++) {
+      Block b = inside.get(i);
       for (BlockFace face : directions) {
         Block n = b.getRelative(face);
-        String nk = Gate.key(n);
+        if (!visited.add(Cell.of(n))) continue;
         if (!loaded(n)) return null;
-        if (replaceable(n)) {
-          if (!visited.contains(nk)) pending.add(n);
+        Material type = n.getType();
+        if (replaceable(type)) {
+          if (inside.size() == limit) return null;
+          inside.add(n);
         } else {
-          if (!n.getType().isSolid()) return null;
-          if (boundary.add(nk) && n.getType() == activation) activationCount++;
+          if (!type.isSolid()) return null;
+          if (type == activation) activationCount++;
         }
       }
     }
-    if (inside.size() < 2 || activationCount < minimum) return null;
-    return new Frame(plane, inside);
+    return inside.size() >= 2 && activationCount >= minimum ? new Frame(plane, inside) : null;
   }
 
   private static boolean loaded(Block b) {
@@ -58,9 +54,7 @@ final class FrameDetector {
         && b.getWorld().isChunkLoaded(b.getX() >> 4, b.getZ() >> 4);
   }
 
-  private static boolean replaceable(Block b) {
-    return b.getType() == Material.AIR
-        || b.getType() == Material.CAVE_AIR
-        || b.getType() == Material.WATER;
+  private static boolean replaceable(Material type) {
+    return type == Material.AIR || type == Material.CAVE_AIR || type == Material.WATER;
   }
 }

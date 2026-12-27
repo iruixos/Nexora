@@ -82,10 +82,9 @@ final class PortalEffects {
       World world = gate.world();
       if (world == null || gate.cells.isEmpty()) continue;
       // Avoid loading chunks solely to render decorative effects.
-      String cell = gate.cells.get(random.nextInt(gate.cells.size()));
-      int[] xyz = Gate.coords(cell);
-      if (!world.isChunkLoaded(xyz[0] >> 4, xyz[2] >> 4)) continue;
-      Location location = new Location(world, xyz[0] + .5, xyz[1] + .5, xyz[2] + .5);
+      Cell xyz = gate.cells.get(random.nextInt(gate.cells.size()));
+      if (!world.isChunkLoaded(xyz.x() >> 4, xyz.z() >> 4)) continue;
+      Location location = new Location(world, xyz.x() + .5, xyz.y() + .5, xyz.z() + .5);
       if (audience == null) {
         if (world.getPlayers().stream()
             .anyMatch(p -> p.getLocation().distanceSquared(location) <= range * range))
@@ -138,15 +137,7 @@ final class PortalEffects {
   private Location centre(Gate gate) {
     World w = gate.world();
     if (w == null || gate.cells.isEmpty()) return null;
-    double x = 0, y = 0, z = 0;
-    for (String cell : gate.cells) {
-      int[] c = Gate.coords(cell);
-      x += c[0] + .5;
-      y += c[1] + .5;
-      z += c[2] + .5;
-    }
-    int n = gate.cells.size();
-    Location at = new Location(w, x / n, y / n, z / n);
+    Location at = new Location(w, gate.centerX, gate.centerY, gate.centerZ);
     if (!w.isChunkLoaded(at.getBlockX() >> 4, at.getBlockZ() >> 4)) return null;
     return at;
   }

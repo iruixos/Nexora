@@ -96,19 +96,17 @@ final class WaterFrameExperiment {
       }
       World world = gate.world();
       if (world == null || gate.cells.isEmpty()) continue;
-      int top =
-          gate.cells.stream().mapToInt(c -> Gate.coords(c)[1]).max().orElse(Integer.MIN_VALUE);
+      int top = gate.top();
       Map<Location, BlockData> frame = new LinkedHashMap<>();
       boolean loaded = true;
-      for (String cell : gate.cells) {
-        int[] xyz = Gate.coords(cell);
-        if (xyz[1] != top) continue;
-        int y = xyz[1] + 1;
-        if (!world.isChunkLoaded(xyz[0] >> 4, xyz[2] >> 4)) {
+      for (Cell xyz : gate.cells) {
+        if (xyz.y() != top) continue;
+        int y = xyz.y() + 1;
+        if (!world.isChunkLoaded(xyz.x() >> 4, xyz.z() >> 4)) {
           loaded = false;
           break;
         }
-        Block block = world.getBlockAt(xyz[0], y, xyz[2]);
+        Block block = world.getBlockAt(xyz.x(), y, xyz.z());
         if (!block.getType().isSolid()) {
           loaded = false;
           break;

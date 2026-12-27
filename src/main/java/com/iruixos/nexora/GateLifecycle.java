@@ -11,11 +11,11 @@ final class GateLifecycle {
   }
 
   interface Cells {
-    boolean solid(String cell);
+    boolean solid(Cell cell);
 
-    Surface read(String cell);
+    Surface read(Cell cell);
 
-    void write(String cell, Gate.Mode mode);
+    void write(Cell cell, Gate.Mode mode);
   }
 
   private GateLifecycle() {}
@@ -29,14 +29,14 @@ final class GateLifecycle {
     boolean replay = conversion || gate.verifyLoadedSurface || gate.state == Gate.State.SUSPENDED;
     if (conversion) store.persist(gate, Gate.State.PENDING, gate.appliedMode);
     Gate.State unavailable = conversion ? Gate.State.PENDING : Gate.State.SUSPENDED;
-    for (String cell : gate.boundary) {
+    for (Cell cell : gate.boundary) {
       if (!cells.solid(cell)) {
         store.persist(gate, unavailable, gate.appliedMode);
         return;
       }
     }
     Surface expected = target == Gate.Mode.WATER ? Surface.WATER : Surface.AIR;
-    for (String cell : gate.cells) {
+    for (Cell cell : gate.cells) {
       Surface actual = cells.read(cell);
       if (actual == Surface.OBSTRUCTED || (!replay && actual != expected)) {
         store.persist(gate, unavailable, gate.appliedMode);
@@ -44,7 +44,7 @@ final class GateLifecycle {
       }
     }
     if (replay) {
-      for (String cell : gate.cells) {
+      for (Cell cell : gate.cells) {
         if (cells.read(cell) != expected) cells.write(cell, target);
       }
     }

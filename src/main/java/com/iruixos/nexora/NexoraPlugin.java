@@ -30,8 +30,7 @@ public final class NexoraPlugin extends JavaPlugin
   private Gate.Mode mode;
   private final Map<String, GateStore.Network> networks = new HashMap<>();
   private final Map<String, NavigableMap<String, Gate>> members = new HashMap<>();
-  private final Map<String, Set<Gate>> frames = new HashMap<>();
-  private final Map<UUID, Map<Long, Set<Gate>>> worldChunks = new HashMap<>();
+  private final GateIndex index = new GateIndex();
   private final TravelChunks travelChunks = new TravelChunks(this);
   private final Map<UUID, UUID> pendingTravel = new HashMap<>();
   private org.bukkit.plugin.Plugin mamPlugin;
@@ -41,31 +40,9 @@ public final class NexoraPlugin extends JavaPlugin
   private NexoraResourcePack resourcePack;
   private LegacyPortalFallback fallback;
 
-  private Set<Gate> gatesInBounds(UUID world, double minX, double minZ, double maxX, double maxZ) {
-    var chunks = worldChunks.get(world);
-    if (chunks == null) return new LinkedHashSet<>();
-    int x1 = ((int) Math.floor(minX)) >> 4, z1 = ((int) Math.floor(minZ)) >> 4;
-    int x2 = ((int) Math.floor(maxX)) >> 4, z2 = ((int) Math.floor(maxZ)) >> 4;
-    Set<Gate> candidates = new LinkedHashSet<>();
-    if (((long) x2 - x1 + 1) * ((long) z2 - z1 + 1) > chunks.size()) {
-      for (var entry : chunks.entrySet()) {
-        long key = entry.getKey();
-        int x = (int) (key >> 32), z = (int) key;
-        if (x >= x1 && x <= x2 && z >= z1 && z <= z2) candidates.addAll(entry.getValue());
-      }
-    } else {
-      for (int x = x1; x <= x2; x++)
-        for (int z = z1; z <= z2; z++) {
-          var bucket = chunks.get(((long) x << 32) | (z & 0xffffffffL));
-          if (bucket != null) candidates.addAll(bucket);
-        }
-    }
-    return candidates;
-  }
-
   Collection<Gate> nearbyGates(Location at, double range) {
     var candidates =
-        gatesInBounds(
+        index.inBounds(
             at.getWorld().getUID(),
             at.getX() - range,
             at.getZ() - range,
@@ -89,15 +66,11 @@ public final class NexoraPlugin extends JavaPlugin
   }
 
   public boolean isGateInterior(Block block) {
-    return !Bukkit.isPrimaryThread()
-        || store == null
-        || occupied.containsKey(blockKey(block.getWorld().getUID(), Gate.key(block)));
+    return !Bukkit.isPrimaryThread() || store == null || index.interior(block) != null;
   }
 
   public boolean isGateFrame(Block block) {
-    return !Bukkit.isPrimaryThread()
-        || store == null
-        || frames.containsKey(blockKey(block.getWorld().getUID(), Gate.key(block)));
+    return !Bukkit.isPrimaryThread() || store == null || !index.frames(block).isEmpty();
   }
 
   // Per-player, client-only preview. Never modifies the server world.
@@ -108,7 +81,7 @@ public final class NexoraPlugin extends JavaPlugin
     if (!Bukkit.isPrimaryThread() || store == null) return true;
     // Original public contract pads each cell by two blocks on every side.
     var nearby =
-        gatesInBounds(
+        index.inBounds(
             world.getUID(),
             box.getMinX() - 3,
             box.getMinZ() - 3,
@@ -159,13 +132,8 @@ public final class NexoraPlugin extends JavaPlugin
     }
   }
 
-  private final Map<String, UUID> occupied = new HashMap<>();
   private final Map<UUID, Long> cooldowns = new HashMap<>();
   private final Random random = new Random();
-
-  private String blockKey(UUID world, String cell) {
-    return world + ":" + cell;
-  }
 
   private void logStartupBanner() {
     String version = getPluginMeta().getVersion();
@@ -297,13 +265,12 @@ public final class NexoraPlugin extends JavaPlugin
     }
     World world = gate.world();
     if (world == null) return;
-    int top = gate.cells.stream().mapToInt(c -> Gate.coords(c)[1]).max().orElse(Integer.MIN_VALUE);
+    int top = gate.top();
     Set<Location> changed = new HashSet<>();
     int unsupported = 0;
-    for (String cell : gate.cells) {
-      int[] xyz = Gate.coords(cell);
-      if (xyz[1] != top || !world.isChunkLoaded(xyz[0] >> 4, xyz[2] >> 4)) continue;
-      Block frame = world.getBlockAt(xyz[0], xyz[1] + 1, xyz[2]);
+    for (Cell xyz : gate.cells) {
+      if (xyz.y() != top || !world.isChunkLoaded(xyz.x() >> 4, xyz.z() >> 4)) continue;
+      Block frame = world.getBlockAt(xyz.x(), xyz.y() + 1, xyz.z());
       BlockData preview;
       if (mode.equals("water")) {
         preview = Bukkit.createBlockData(Material.WATER);
@@ -381,15 +348,8 @@ public final class NexoraPlugin extends JavaPlugin
   }
 
   private void register(Gate gate) {
+    index.add(gate);
     gates.put(gate.id, gate);
-    var chunks = worldChunks.computeIfAbsent(gate.worldId, ignored -> new HashMap<>());
-    for (long key : gate.frameChunks)
-      chunks.computeIfAbsent(key, ignored -> new HashSet<>()).add(gate);
-    for (String cell : gate.cells) occupied.put(blockKey(gate.worldId, cell), gate.id);
-    for (String cell : gate.boundary)
-      frames
-          .computeIfAbsent(blockKey(gate.worldId, cell), ignored -> new LinkedHashSet<>())
-          .add(gate);
     members
         .computeIfAbsent(gate.networkKey, ignored -> new TreeMap<>())
         .put(gate.id.toString(), gate);
@@ -397,20 +357,7 @@ public final class NexoraPlugin extends JavaPlugin
 
   private void unregister(Gate gate) {
     gates.remove(gate.id);
-    var chunks = worldChunks.get(gate.worldId);
-    if (chunks != null) {
-      for (long key : gate.frameChunks) {
-        var bucket = chunks.get(key);
-        if (bucket != null && bucket.remove(gate) && bucket.isEmpty()) chunks.remove(key);
-      }
-      if (chunks.isEmpty()) worldChunks.remove(gate.worldId);
-    }
-    for (String cell : gate.cells) occupied.remove(blockKey(gate.worldId, cell), gate.id);
-    for (String cell : gate.boundary) {
-      String key = blockKey(gate.worldId, cell);
-      Set<Gate> list = frames.get(key);
-      if (list != null && list.remove(gate) && list.isEmpty()) frames.remove(key);
-    }
+    index.remove(gate);
     var list = members.get(gate.networkKey);
     if (list != null) {
       list.remove(gate.id.toString());
@@ -517,10 +464,10 @@ public final class NexoraPlugin extends JavaPlugin
           return;
         }
       }
-      Map<String, String> originals = new LinkedHashMap<>();
-      List<String> cells = new ArrayList<>();
+      Map<Cell, String> originals = new LinkedHashMap<>();
+      List<Cell> cells = new ArrayList<>();
       for (Block b : frame.interior()) {
-        String c = Gate.key(b);
+        Cell c = Cell.of(b);
         cells.add(c);
         originals.put(c, b.getBlockData().getAsString());
       }
@@ -535,21 +482,14 @@ public final class NexoraPlugin extends JavaPlugin
               cells,
               originals,
               null);
-      for (String c : gate.boundary)
-        if (occupied.containsKey(blockKey(gate.worldId, c))) {
+      for (Cell c : gate.boundary)
+        if (index.interior(gate.worldId, c) != null) {
           p.sendMessage("§cThis frame intersects an existing gate.");
           return;
         }
       // A gate must have an unambiguous creator-facing exit direction.
       // Never infer a side from a player standing inside the portal plane.
-      double planeAxis = 0.0;
-      for (String cell : gate.cells) {
-        int[] xyz = Gate.coords(cell);
-        planeAxis += (gate.plane.equals("X") ? xyz[2] : xyz[0]) + 0.5;
-      }
-      planeAxis /= gate.cells.size();
-      double creatorAxis = gate.plane.equals("X") ? p.getLocation().getZ() : p.getLocation().getX();
-      if (Math.abs(creatorAxis - planeAxis) < 0.35) {
+      if (!gate.clearlyOnOneSide(p.getLocation())) {
         p.sendMessage(
             "§eStand clearly on the side of the gate where arriving players should exit, then activate it again.");
         return;
@@ -589,18 +529,15 @@ public final class NexoraPlugin extends JavaPlugin
 
   @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
   public void onMove(PlayerMoveEvent e) {
-    if (e.getTo() == null || e.getFrom().getBlock().equals(e.getTo().getBlock())) return;
+    if (e.getTo() == null || !e.hasChangedBlock()) return;
+    Gate source = index.interior(e.getTo());
+    if (source == null || !source.active()) return;
     Player p = e.getPlayer();
-    if (!p.hasPermission("nexora.use")) return;
-    UUID id = occupied.get(blockKey(e.getTo().getWorld().getUID(), Gate.key(e.getTo().getBlock())));
-    if (id == null
-        || (horizonMode()
-            ? !e.getTo().getBlock().getType().isAir()
-            : e.getTo().getBlock().getType() != Material.WATER)) return;
+    if (!p.hasPermission("nexora.use") || pendingTravel.containsKey(p.getUniqueId())) return;
+    Material type = e.getTo().getBlock().getType();
+    if (horizonMode() ? !type.isAir() : type != Material.WATER) return;
     long now = System.currentTimeMillis();
     if (cooldowns.getOrDefault(p.getUniqueId(), 0L) > now) return;
-    Gate source = gates.get(id);
-    if (source == null || !source.active() || pendingTravel.containsKey(p.getUniqueId())) return;
     var network = networks.get(source.networkKey);
     if (network == null) return;
     var ordered = members.get(source.networkKey);
@@ -732,26 +669,23 @@ public final class NexoraPlugin extends JavaPlugin
   @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
   public void onBreak(BlockBreakEvent e) {
     Block b = e.getBlock();
-    String key = blockKey(b.getWorld().getUID(), Gate.key(b));
-    UUID inside = occupied.get(key);
+    Gate inside = index.interior(b);
     if (inside != null) {
-      Gate gate = gates.get(inside);
       boolean mayRepair =
-          gate != null
-              && !gate.active()
-              && !gate.removing()
+          !inside.active()
+              && !inside.removing()
               && !b.getType().isAir()
               && b.getType() != Material.WATER
               && (e.getPlayer().hasPermission("nexora.admin")
-                  || gate.owner.equals(e.getPlayer().getUniqueId()));
+                  || inside.owner.equals(e.getPlayer().getUniqueId()));
       if (!mayRepair) {
         e.setCancelled(true);
         e.getPlayer().sendMessage("§eUse /nexora remove to remove this gate.");
       }
       return;
     }
-    Set<Gate> affected = frames.get(key);
-    if (affected == null) return;
+    Set<Gate> affected = index.frames(b);
+    if (affected.isEmpty()) return;
     Player player = e.getPlayer();
     if (!player.hasPermission("nexora.admin")
         && affected.stream()
@@ -790,9 +724,9 @@ public final class NexoraPlugin extends JavaPlugin
     block.setBlockData(water, false);
   }
 
-  private void refreshPortalWater(Gate gate) {
-    for (String cell : gate.cells) {
-      Block block = gate.block(cell);
+  private void refreshPortalWater(Gate gate, World world) {
+    for (Cell cell : gate.cells) {
+      Block block = cell.block(world);
       if (block == null || block.getType() != Material.WATER) continue;
       if (block.getBlockData() instanceof org.bukkit.block.data.Levelled level
           && level.getLevel() != 0) {
@@ -815,30 +749,31 @@ public final class NexoraPlugin extends JavaPlugin
         finishRemoval(gate);
         return;
       }
+      World world = gate.world();
       GateLifecycle.reconcile(
           gate,
           mode,
           store,
           new GateLifecycle.Cells() {
-            public boolean solid(String cell) {
-              return gate.block(cell).getType().isSolid();
+            public boolean solid(Cell cell) {
+              return cell.block(world).getType().isSolid();
             }
 
-            public GateLifecycle.Surface read(String cell) {
-              Material type = gate.block(cell).getType();
+            public GateLifecycle.Surface read(Cell cell) {
+              Material type = cell.block(world).getType();
               if (type.isAir()) return GateLifecycle.Surface.AIR;
               return type == Material.WATER
                   ? GateLifecycle.Surface.WATER
                   : GateLifecycle.Surface.OBSTRUCTED;
             }
 
-            public void write(String cell, Gate.Mode target) {
-              Block block = gate.block(cell);
+            public void write(Cell cell, Gate.Mode target) {
+              Block block = cell.block(world);
               if (target == Gate.Mode.WATER) setFullWaterSource(block);
               else block.setType(Material.AIR, false);
             }
           });
-      if (gate.active() && !horizonMode()) refreshPortalWater(gate);
+      if (gate.active() && !horizonMode()) refreshPortalWater(gate, world);
     } catch (SQLException | RuntimeException ex) {
       getLogger().warning("Could not reconcile " + gate.id + ": " + ex.getMessage());
     }
@@ -850,8 +785,9 @@ public final class NexoraPlugin extends JavaPlugin
   }
 
   private void finishRemoval(Gate gate) throws SQLException {
-    for (String cell : gate.cells) {
-      Block block = gate.block(cell);
+    World world = gate.world();
+    for (Cell cell : gate.cells) {
+      Block block = cell.block(world);
       Material type = block.getType();
       if (type != Material.WATER && !type.isAir()) continue;
       if (gate.state == Gate.State.RESTORING) {
@@ -868,22 +804,17 @@ public final class NexoraPlugin extends JavaPlugin
 
   @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
   public void onPlace(BlockPlaceEvent e) {
-    if (occupied.containsKey(blockKey(e.getBlock().getWorld().getUID(), Gate.key(e.getBlock()))))
-      e.setCancelled(true);
+    if (isGateInterior(e.getBlock())) e.setCancelled(true);
   }
 
   @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
   public void onFlow(BlockFromToEvent e) {
-    if (occupied.containsKey(blockKey(e.getBlock().getWorld().getUID(), Gate.key(e.getBlock())))
-        || occupied.containsKey(
-            blockKey(e.getToBlock().getWorld().getUID(), Gate.key(e.getToBlock()))))
-      e.setCancelled(true);
+    if (isGateInterior(e.getBlock()) || isGateInterior(e.getToBlock())) e.setCancelled(true);
   }
 
   @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
   public void onBucket(org.bukkit.event.player.PlayerBucketEmptyEvent e) {
-    if (occupied.containsKey(blockKey(e.getBlock().getWorld().getUID(), Gate.key(e.getBlock()))))
-      e.setCancelled(true);
+    if (isGateInterior(e.getBlock())) e.setCancelled(true);
   }
 
   @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -891,66 +822,9 @@ public final class NexoraPlugin extends JavaPlugin
     if (isGateInterior(e.getBlock())) e.setCancelled(true);
   }
 
-  // Select by the actual registered gate geometry, not whichever block a ray first hits.
-  // This also handles aiming at the gold activation block or any part of the frame.
   private Gate targetedGate(Player player) {
     Location eye = player.getEyeLocation();
-    org.bukkit.util.Vector direction = eye.getDirection().normalize();
-    Gate best = null;
-    double bestAlong = Double.POSITIVE_INFINITY;
-    for (Gate gate : gates.values()) {
-      if (!gate.worldId.equals(player.getWorld().getUID()) || gate.cells.isEmpty()) continue;
-      double minX = Double.POSITIVE_INFINITY,
-          minY = Double.POSITIVE_INFINITY,
-          minZ = Double.POSITIVE_INFINITY;
-      double maxX = Double.NEGATIVE_INFINITY,
-          maxY = Double.NEGATIVE_INFINITY,
-          maxZ = Double.NEGATIVE_INFINITY;
-      for (String cell : gate.cells) {
-        int[] c = Gate.coords(cell);
-        minX = Math.min(minX, c[0]);
-        minY = Math.min(minY, c[1]);
-        minZ = Math.min(minZ, c[2]);
-        maxX = Math.max(maxX, c[0] + 1);
-        maxY = Math.max(maxY, c[1] + 1);
-        maxZ = Math.max(maxZ, c[2] + 1);
-      }
-      // Include the entire surrounding frame, including the top activation block.
-      minX -= 1;
-      minY -= 1;
-      minZ -= 1;
-      maxX += 1;
-      maxY += 1;
-      maxZ += 1;
-      org.bukkit.util.Vector origin = eye.toVector();
-      double tMin = 0, tMax = 12;
-      double[] origins = {origin.getX(), origin.getY(), origin.getZ()};
-      double[] dirs = {direction.getX(), direction.getY(), direction.getZ()};
-      double[] mins = {minX, minY, minZ}, maxs = {maxX, maxY, maxZ};
-      boolean hit = true;
-      for (int axis = 0; axis < 3; axis++) {
-        if (Math.abs(dirs[axis]) < 1.0e-9) {
-          if (origins[axis] < mins[axis] || origins[axis] > maxs[axis]) {
-            hit = false;
-            break;
-          }
-          continue;
-        }
-        double t1 = (mins[axis] - origins[axis]) / dirs[axis];
-        double t2 = (maxs[axis] - origins[axis]) / dirs[axis];
-        tMin = Math.max(tMin, Math.min(t1, t2));
-        tMax = Math.min(tMax, Math.max(t1, t2));
-        if (tMax < tMin) {
-          hit = false;
-          break;
-        }
-      }
-      if (hit && tMin < bestAlong) {
-        best = gate;
-        bestAlong = tMin;
-      }
-    }
-    return best;
+    return index.target(eye.getWorld().getUID(), eye.toVector(), eye.getDirection());
   }
 
   private Gate resolveGate(String identifier) {
@@ -984,7 +858,7 @@ public final class NexoraPlugin extends JavaPlugin
     }
     Gate gate = targetedGate(player);
     if (gate == null) {
-      sender.sendMessage("§eLook at a gate within 8 blocks or specify a network name.");
+      sender.sendMessage("§eLook at a gate within 12 blocks or specify a network name.");
       return null;
     }
     return networks.get(gate.networkKey);
@@ -1085,7 +959,7 @@ public final class NexoraPlugin extends JavaPlugin
     }
     Gate gate = targetedGate(player);
     if (gate == null) {
-      sender.sendMessage("§eLook at a gate within 8 blocks.");
+      sender.sendMessage("§eLook at a gate within 12 blocks.");
       return;
     }
     String action = args[1].toLowerCase(Locale.ROOT);
@@ -1110,15 +984,7 @@ public final class NexoraPlugin extends JavaPlugin
     // Determine which side the player is on, using their position, not viewing yaw.
     // Require the player to be clearly on one side of the portal plane.
     if (face != null) {
-      double axis = 0;
-      for (String cell : gate.cells) {
-        int[] c = Gate.coords(cell);
-        axis += (gate.plane.equals("X") ? c[2] : c[0]) + 0.5;
-      }
-      axis /= gate.cells.size();
-      double playerAxis =
-          gate.plane.equals("X") ? player.getLocation().getZ() : player.getLocation().getX();
-      if (Math.abs(playerAxis - axis) < 0.35) {
+      if (!gate.clearlyOnOneSide(player.getLocation())) {
         sender.sendMessage("§cStand clearly on the desired exit side of the gate.");
         return;
       }
@@ -1170,7 +1036,7 @@ public final class NexoraPlugin extends JavaPlugin
       }
       case 2 -> {
         sender.sendMessage("§eNetwork Management");
-        sender.sendMessage("§7Look at a gate within 8 blocks, or supply its network name.");
+        sender.sendMessage("§7Look at a gate within 12 blocks, or supply its network name.");
         if (sender.hasPermission("nexora.network.info") || admin) {
           helpLine(sender, "/nexora network info [name]", "Show routing, gate count, and owner.");
           helpLine(sender, "/nexora network list", "List networks you own.");
@@ -1311,7 +1177,7 @@ public final class NexoraPlugin extends JavaPlugin
             g = targetedGate(p);
             if (g == null) {
               sender.sendMessage(
-                  "§eLook directly at the portal water or frame within 8 blocks, then use /nexora remove.");
+                  "§eLook directly at the portal water or frame within 12 blocks, then use /nexora remove.");
               return true;
             }
           } else {

@@ -30,12 +30,12 @@ final class Gate {
   State state = State.PENDING;
   Mode appliedMode;
   boolean verifyLoadedSurface;
-  final Set<String> boundary = new LinkedHashSet<>();
+  final Set<Cell> boundary = new LinkedHashSet<>();
   final Set<Long> frameChunks = new LinkedHashSet<>();
   final Set<Long> arrivalChunks = new LinkedHashSet<>();
-  final Set<String> interior;
-  final List<int[]> geometry;
-  final List<int[]> arrivalOrder;
+  final Set<Cell> interior;
+  final double centerX, centerY, centerZ;
+  final List<Cell> arrivalOrder;
 
   record Tile(int x, int y, int z, int width, int height) {}
 
@@ -43,8 +43,8 @@ final class Gate {
   private int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
   private int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
   private BlockFace preferredExit;
-  final List<String> cells;
-  final Map<String, String> originals;
+  final List<Cell> cells;
+  final Map<Cell, String> originals;
 
   Gate(
       UUID id,
@@ -53,8 +53,8 @@ final class Gate {
       String networkKey,
       String networkDisplay,
       String plane,
-      List<String> cells,
-      Map<String, String> originals,
+      List<Cell> cells,
+      Map<Cell, String> originals,
       BlockFace preferredExit) {
     this.id = id;
     this.worldId = worldId;
@@ -64,12 +64,19 @@ final class Gate {
     this.plane = plane;
     this.cells = List.copyOf(cells);
     this.originals = Map.copyOf(originals);
-    this.preferredExit = preferredExit;
+    if (!"X".equals(plane) && !"Z".equals(plane))
+      throw new IllegalArgumentException("Unknown gate plane");
+    setPreferredExit(preferredExit);
     interior = Set.copyOf(cells);
-    geometry = cells.stream().map(Gate::coords).toList();
+
+    if (cells.size() < 2
+        || cells.size() != interior.size()
+        || !originals.keySet().equals(interior)) {
+      throw new IllegalArgumentException("Gate cells and original block data must match exactly");
+    }
     int dx = plane.equals("X") ? 1 : 0, dz = 1 - dx;
-    for (int[] c : geometry) {
-      int x = c[0], y = c[1], z = c[2];
+    for (Cell c : cells) {
+      int x = c.x(), y = c.y(), z = c.z();
       minX = Math.min(minX, x);
       minY = Math.min(minY, y);
       minZ = Math.min(minZ, z);
@@ -78,21 +85,26 @@ final class Gate {
       maxZ = Math.max(maxZ, z);
       frameChunks.add(chunk(x, z));
       for (int sign : new int[] {-1, 1}) {
-        boundary.add(x + "," + (y + sign) + "," + z);
-        boundary.add((x + sign * dx) + "," + y + "," + (z + sign * dz));
+        boundary.add(c.offset(0, sign, 0));
+        boundary.add(c.offset(sign * dx, 0, sign * dz));
         frameChunks.add(chunk(x + sign * dx, z + sign * dz));
         for (int distance = 1; distance <= 2; distance++)
           arrivalChunks.add(chunk(x + sign * dz * distance, z + sign * dx * distance));
       }
     }
-    double centerX = geometry.stream().mapToDouble(c -> c[0] + 0.5).average().orElse(0);
-    double centerZ = geometry.stream().mapToDouble(c -> c[2] + 0.5).average().orElse(0);
+    if ((dx == 1 && minZ != maxZ) || (dx == 0 && minX != maxX))
+      throw new IllegalArgumentException("Gate spans multiple planes");
+    centerY = cells.stream().mapToDouble(c -> c.y() + .5).average().orElseThrow();
+    centerX = cells.stream().mapToDouble(c -> c.x() + 0.5).average().orElseThrow();
+    centerZ = cells.stream().mapToDouble(c -> c.z() + 0.5).average().orElseThrow();
     arrivalOrder =
-        geometry.stream()
+        cells.stream()
             .sorted(
-                Comparator.<int[]>comparingInt(c -> c[1])
+                Comparator.<Cell>comparingInt(c -> c.y())
                     .thenComparingDouble(
-                        c -> Math.pow(c[0] + 0.5 - centerX, 2) + Math.pow(c[2] + 0.5 - centerZ, 2)))
+                        c ->
+                            Math.pow(c.x() + 0.5 - centerX, 2)
+                                + Math.pow(c.z() + 0.5 - centerZ, 2)))
             .toList();
     tiles = makeTiles();
     boundary.removeAll(interior);
@@ -102,32 +114,26 @@ final class Gate {
   private List<Tile> makeTiles() {
     var remaining = new HashSet<>(interior);
     var result = new ArrayList<Tile>();
-    boolean alongX = plane.equals("X");
+    int dx = plane.equals("X") ? 1 : 0;
+    int dz = 1 - dx;
     var sorted =
-        geometry.stream()
-            .sorted(
-                Comparator.<int[]>comparingInt(c -> c[1])
-                    .thenComparingInt(c -> alongX ? c[0] : c[2]))
+        cells.stream()
+            .sorted(Comparator.comparingInt(Cell::y).thenComparingInt(c -> dx == 1 ? c.x() : c.z()))
             .toList();
-    for (int[] c : sorted) {
-      int x = c[0], y = c[1], z = c[2];
-      if (!remaining.contains(x + "," + y + "," + z)) continue;
+    for (Cell c : sorted) {
+      if (!remaining.contains(c)) continue;
       int width = 1;
-      while (remaining.contains(
-          (x + (alongX ? width : 0)) + "," + y + "," + (z + (alongX ? 0 : width)))) width++;
+      while (remaining.contains(c.offset(width * dx, 0, width * dz))) width++;
       int height = 1;
       rows:
       while (true) {
         for (int i = 0; i < width; i++)
-          if (!remaining.contains(
-              (x + (alongX ? i : 0)) + "," + (y + height) + "," + (z + (alongX ? 0 : i))))
-            break rows;
+          if (!remaining.contains(c.offset(i * dx, height, i * dz))) break rows;
         height++;
       }
-      result.add(new Tile(x, y, z, width, height));
+      result.add(new Tile(c.x(), c.y(), c.z(), width, height));
       for (int j = 0; j < height; j++)
-        for (int i = 0; i < width; i++)
-          remaining.remove((x + (alongX ? i : 0)) + "," + (y + j) + "," + (z + (alongX ? 0 : i)));
+        for (int i = 0; i < width; i++) remaining.remove(c.offset(i * dx, j, i * dz));
     }
     return List.copyOf(result);
   }
@@ -137,6 +143,8 @@ final class Gate {
   }
 
   void setPreferredExit(BlockFace face) {
+    if (face != null && !acceptsExit(face))
+      throw new IllegalArgumentException("Exit must be perpendicular to the gate");
     preferredExit = face;
   }
 
@@ -150,16 +158,17 @@ final class Gate {
   // Infer the activation side from the player's position, not their yaw.
   // For a portal spanning X, its normal is north/south; for Z, east/west.
   BlockFace sideFrom(Location location) {
-    double cx = 0, cz = 0;
-    for (String cell : cells) {
-      int[] c = coords(cell);
-      cx += c[0] + 0.5;
-      cz += c[2] + 0.5;
-    }
-    cx /= cells.size();
-    cz /= cells.size();
-    if (plane.equals("X")) return location.getZ() >= cz ? BlockFace.SOUTH : BlockFace.NORTH;
-    return location.getX() >= cx ? BlockFace.EAST : BlockFace.WEST;
+    if (plane.equals("X")) return location.getZ() >= centerZ ? BlockFace.SOUTH : BlockFace.NORTH;
+    return location.getX() >= centerX ? BlockFace.EAST : BlockFace.WEST;
+  }
+
+  boolean clearlyOnOneSide(Location location) {
+    return Math.abs(plane.equals("X") ? location.getZ() - centerZ : location.getX() - centerX)
+        >= .35;
+  }
+
+  int top() {
+    return maxY;
   }
 
   static float exitYaw(BlockFace face) {
@@ -172,24 +181,8 @@ final class Gate {
     };
   }
 
-  static String key(Block b) {
-    return b.getX() + "," + b.getY() + "," + b.getZ();
-  }
-
-  static int[] coords(String s) {
-    String[] p = s.split(",");
-    return new int[] {Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2])};
-  }
-
   World world() {
     return Bukkit.getWorld(worldId);
-  }
-
-  Block block(String s) {
-    World w = world();
-    if (w == null) return null;
-    int[] c = coords(s);
-    return w.getBlockAt(c[0], c[1], c[2]);
   }
 
   static long chunk(int x, int z) {
@@ -202,7 +195,9 @@ final class Gate {
 
   boolean loaded() {
     World w = world();
-    return w != null && frameChunks.stream().allMatch(k -> loaded(w, k));
+    if (w == null || minY <= w.getMinHeight() || maxY + 1 >= w.getMaxHeight()) return false;
+    for (long key : frameChunks) if (!loaded(w, key)) return false;
+    return true;
   }
 
   boolean active() {
@@ -231,18 +226,18 @@ final class Gate {
         || box.getMaxY() <= minY - 2.0
         || box.getMinZ() >= maxZ + 3.0
         || box.getMaxZ() <= minZ - 2.0) return false;
-    for (int[] c : geometry)
-      if (box.getMinX() < c[0] + 3.0
-          && box.getMaxX() > c[0] - 2.0
-          && box.getMinY() < c[1] + 3.0
-          && box.getMaxY() > c[1] - 2.0
-          && box.getMinZ() < c[2] + 3.0
-          && box.getMaxZ() > c[2] - 2.0) return true;
+    for (Cell c : cells)
+      if (box.getMinX() < c.x() + 3.0
+          && box.getMaxX() > c.x() - 2.0
+          && box.getMinY() < c.y() + 3.0
+          && box.getMaxY() > c.y() - 2.0
+          && box.getMinZ() < c.z() + 3.0
+          && box.getMaxZ() > c.z() - 2.0) return true;
     return false;
   }
 
   boolean contains(Block b) {
-    return b.getWorld().getUID().equals(worldId) && interior.contains(key(b));
+    return b.getWorld().getUID().equals(worldId) && interior.contains(Cell.of(b));
   }
 
   Location arrival() {
@@ -259,8 +254,8 @@ final class Gate {
     // correct side one block below rather than select a high floating exit.
     for (BlockFace face : sides) {
       for (int drop = 0; drop <= 1; drop++) {
-        for (int[] c : arrivalOrder) {
-          Block portal = w.getBlockAt(c[0], c[1], c[2]);
+        for (Cell c : arrivalOrder) {
+          Block portal = w.getBlockAt(c.x(), c.y(), c.z());
           for (int distance = 1; distance <= 2; distance++) {
             Block feet = portal.getRelative(face, distance).getRelative(BlockFace.DOWN, drop);
             Block head = feet.getRelative(BlockFace.UP);

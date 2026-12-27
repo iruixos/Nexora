@@ -138,9 +138,10 @@ final class GateStore implements AutoCloseable {
       s.setString(4, g.networkKey);
       s.setString(5, g.networkDisplay);
       s.setString(6, g.plane);
-      s.setString(7, String.join(";", g.cells));
+      s.setString(
+          7, g.cells.stream().map(Cell::encode).collect(java.util.stream.Collectors.joining(";")));
       StringJoiner j = new StringJoiner(";");
-      g.originals.forEach((k, v) -> j.add(k + "=" + v));
+      g.originals.forEach((k, v) -> j.add(k.encode() + "=" + v));
       s.setString(8, j.toString());
       s.setString(9, g.preferredExit() == null ? null : g.preferredExit().name());
       s.executeUpdate();
@@ -152,12 +153,12 @@ final class GateStore implements AutoCloseable {
     try (Statement s = db.createStatement();
         ResultSet r = s.executeQuery("SELECT * FROM gates")) {
       while (r.next()) {
-        Map<String, String> originals = new HashMap<>();
+        Map<Cell, String> originals = new HashMap<>();
         String raw = r.getString("originals");
         if (!raw.isEmpty())
           for (String pair : raw.split(";")) {
             int i = pair.indexOf('=');
-            if (i > 0) originals.put(pair.substring(0, i), pair.substring(i + 1));
+            if (i > 0) originals.put(Cell.parse(pair.substring(0, i)), pair.substring(i + 1));
           }
         Gate gate =
             new Gate(
@@ -167,7 +168,7 @@ final class GateStore implements AutoCloseable {
                 r.getString("network_key"),
                 r.getString("display_name"),
                 r.getString("plane"),
-                List.of(r.getString("cells").split(";")),
+                Arrays.stream(r.getString("cells").split(";", -1)).map(Cell::parse).toList(),
                 originals,
                 parseExit(r.getString("preferred_exit")));
         gate.state = Gate.State.valueOf(r.getString("lifecycle"));

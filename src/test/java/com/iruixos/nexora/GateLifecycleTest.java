@@ -24,8 +24,9 @@ final class GateLifecycleTest {
   @TempDir Path temporary;
   final UUID world = UUID.randomUUID(), owner = UUID.randomUUID();
 
-  Gate gate(List<String> cells) {
-    Map<String, String> originals = new LinkedHashMap<>();
+  Gate gate(List<String> positions) {
+    List<Cell> cells = positions.stream().map(Cell::parse).toList();
+    Map<Cell, String> originals = new LinkedHashMap<>();
     cells.forEach(c -> originals.put(c, "minecraft:air"));
     return new Gate(UUID.randomUUID(), world, owner, "home", "Home", "X", cells, originals, null);
   }
@@ -35,18 +36,18 @@ final class GateLifecycleTest {
   }
 
   static class Blocks implements GateLifecycle.Cells {
-    final Map<String, GateLifecycle.Surface> changes = new HashMap<>();
+    final Map<Cell, GateLifecycle.Surface> changes = new HashMap<>();
     int writesAllowed = Integer.MAX_VALUE;
 
-    public boolean solid(String c) {
+    public boolean solid(Cell c) {
       return true;
     }
 
-    public GateLifecycle.Surface read(String c) {
+    public GateLifecycle.Surface read(Cell c) {
       return changes.getOrDefault(c, GateLifecycle.Surface.AIR);
     }
 
-    public void write(String c, Gate.Mode mode) {
+    public void write(Cell c, Gate.Mode mode) {
       if (writesAllowed-- == 0) throw new IllegalStateException("Interrupted world write");
       changes.put(
           c, mode == Gate.Mode.WATER ? GateLifecycle.Surface.WATER : GateLifecycle.Surface.AIR);
@@ -86,10 +87,10 @@ final class GateLifecycleTest {
       blocks.writesAllowed = 100;
       GateLifecycle.reconcile(persisted, Gate.Mode.WATER, store, blocks);
       GateLifecycle.reconcile(persisted, Gate.Mode.EVENT_HORIZON, store, blocks);
-      blocks.changes.put("0,0,0", GateLifecycle.Surface.OBSTRUCTED);
+      blocks.changes.put(Cell.parse("0,0,0"), GateLifecycle.Surface.OBSTRUCTED);
       GateLifecycle.reconcile(persisted, Gate.Mode.EVENT_HORIZON, store, blocks);
       assertEquals(Gate.State.SUSPENDED, store.load().getFirst().state);
-      blocks.changes.remove("0,0,0");
+      blocks.changes.remove(Cell.parse("0,0,0"));
       GateLifecycle.reconcile(persisted, Gate.Mode.EVENT_HORIZON, store, blocks);
       assertTrue(persisted.active());
       GateLifecycle.reconcile(persisted, Gate.Mode.WATER, store, blocks);
@@ -119,7 +120,7 @@ final class GateLifecycleTest {
       var oldChunk = new Blocks();
       GateLifecycle.reconcile(restored, Gate.Mode.WATER, store, oldChunk);
       assertTrue(restored.active());
-      assertEquals(GateLifecycle.Surface.WATER, oldChunk.read("0,1,0"));
+      assertEquals(GateLifecycle.Surface.WATER, oldChunk.read(Cell.parse("0,1,0")));
     }
   }
 
@@ -199,9 +200,11 @@ final class GateLifecycleTest {
       for (int x = 0; x < tile.width(); x++)
         for (int y = 0; y < tile.height(); y++)
           assertTrue(covered.add((tile.x() + x) + "," + (tile.y() + y) + "," + tile.z()));
-    assertEquals(gate.interior, covered);
-    assertTrue(gate.boundary.contains("1,1,0"));
-    assertFalse(gate.boundary.contains("0,0,1"));
+    assertEquals(
+        gate.interior,
+        covered.stream().map(Cell::parse).collect(java.util.stream.Collectors.toSet()));
+    assertTrue(gate.boundary.contains(Cell.parse("1,1,0")));
+    assertFalse(gate.boundary.contains(Cell.parse("0,0,1")));
     assertEquals(1, gate(List.of("0,0,0", "1,0,0", "0,1,0", "1,1,0")).tiles.size());
   }
 }

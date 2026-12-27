@@ -185,11 +185,11 @@ final class LegacyPortalFallback implements Listener {
       double maxSq = range * range;
       org.bukkit.Location origin = player.getLocation();
       for (Gate gate : nexora.nearbyGates(origin, range)) {
-        for (int[] c : gate.geometry) {
-          double dx = c[0] - origin.getX(), dy = c[1] - origin.getY(), dz = c[2] - origin.getZ();
+        for (Cell c : gate.cells) {
+          double dx = c.x() - origin.getX(), dy = c.y() - origin.getY(), dz = c.z() - origin.getZ();
           if (dx * dx + dy * dy + dz * dz > maxSq
-              || !origin.getWorld().isChunkLoaded(c[0] >> 4, c[2] >> 4)) continue;
-          Block block = origin.getWorld().getBlockAt(c[0], c[1], c[2]);
+              || !origin.getWorld().isChunkLoaded(c.x() >> 4, c.z() >> 4)) continue;
+          Block block = origin.getWorld().getBlockAt(c.x(), c.y(), c.z());
           if (block.getType().isAir()) desired.add(block.getLocation());
         }
       }
