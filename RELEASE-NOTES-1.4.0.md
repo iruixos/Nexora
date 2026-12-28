@@ -1,5 +1,7 @@
 # Nexora 1.4.0
 
+![Nexora 1.4.0 Release](https://raw.githubusercontent.com/iruixos/Nexora/e4a860a776701ccf0b6ffc25973433071f3bc39a/assets/releases/nexora-1.4.0.png)
+
 For Minecraft Java Edition 26.4.1 on Paper 26.4.1 with Java 25. Tested on build 88 beta. Install `nexora-1.4.0.jar` on the server. Players can use the vanilla client with or without the optional pack.
 
 ## Gates and travel

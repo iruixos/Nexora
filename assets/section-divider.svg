@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1600" height="72" viewBox="0 0 1600 72">
+  <title>Nexora — moonlit water gate and ripples</title>
+  <defs>
+    <linearGradient id="water">
+      <stop stop-color="#276ccb" stop-opacity="0"/>
+      <stop offset=".6" stop-color="#2183b8" stop-opacity=".68"/>
+      <stop offset="1" stop-color="#0fd2de"/>
+    </linearGradient>
+    <linearGradient id="pool" x2="0" y2="1">
+      <stop stop-color="#092663"/>
+      <stop offset="1" stop-color="#127acc"/>
+    </linearGradient>
+    <g id="ripples">
+      <path fill="url(#water)" d="M0 36 509 33H613L634 42H699L718 33H752V39H719L700 48H633L612 39H509Z"/>
+      <path fill="#3988c3" opacity=".68" d="M476 50H606L622 57H676V59H620L604 53H476ZM550 24H635L647 30H654V33H646L634 27H550Z"/>
+      <path fill="#0da4b9" d="M654 27 668 9 682 27 668 45Z"/>
+      <path fill="#34dbe9" d="M658 27 668 14 678 27 668 39Z"/>
+      <path fill="#c6ffff" d="M660 27 668 16V27L675 28 668 37V27Z"/>
+      <path fill="#178ec1" d="M689 27 696 19 703 27 696 35ZM601 14H607V20H601Z"/>
+      <path fill="#19b4cc" d="M732 44H737V50H743V55H737V61H732V55H726V50H732ZM714 11H719V16H714Z"/>
+      <path fill="#e460ad" d="M743 17H749V23H743ZM707 51H712V56H707Z"/>
+    </g>
+  </defs>
+  <use xlink:href="#ripples"/>
+  <use xlink:href="#ripples" transform="translate(1600) scale(-1 1)"/>
+  <g transform="translate(764 4) scale(4)">
+    <path fill="#112844" d="M0 15H1V14H2V5H3V3H4V2H6V1H8V0H10V1H12V2H14V3H15V5H16V14H17V15H18V16H0Z"/>
+    <path fill="#596987" d="M3 14V5H4V4H5V3H7V2H11V3H13V4H14V5H15V14Z"/>
+    <path fill="#8babc1" d="M3 6H4V8H3ZM4 4H5V5H4ZM5 3H7V4H5ZM11 3H13V4H11ZM13 4H14V5H13ZM14 6H15V8H14ZM2 14H16V15H2Z"/>
+    <path fill="#1e436b" d="M2 8H16V9H2ZM2 11H16V12H2ZM4 5H14V6H4ZM6 2H7V5H6ZM11 2H12V5H11Z"/>
+    <path fill="#019dc8" d="M4 14V6H5V5H6V4H12V5H13V6H14V14Z"/>
+    <path fill="#6ffeff" d="M5 14V6H6V5H12V6H13V14Z"/>
+    <path fill="url(#pool)" d="M6 13V7H7V6H11V7H12V13Z"/>
+    <path fill="#2fd8ff" d="M5 9H6V8H7V7H9V8H8V9H7V10H6V12H5ZM8 13V12H10V11H11V10H12V9H13V12H12V13H10V14H8ZM7 1H11V3H10V4H8V3H7Z"/>
+    <path fill="#dcffff" d="M8 1H10V2H8ZM10 8H11V9H10ZM7 10H8V11H7ZM6 13H8V14H6ZM12 6H13V8H12Z"/>
+    <path fill="#168dbd" d="M4 15H13V16H4Z"/>
+    <path fill="#45e7f5" d="M6 14H12V15H6ZM7 15H9V16H7Z"/>
+  </g>
+</svg>

@@ -27,6 +27,8 @@ Build a gate at home and another at the harbour. Name both with the same clock a
 
 The release badge shows the latest version published on GitHub. The version above describes the source on this branch.
 
+<img src="assets/section-divider.svg" alt="" width="100%" />
+
 ## Installation and updating
 
 1. Stop Paper. For an upgrade, back up the worlds, the existing plugin JAR and the entire `plugins/Nexora/` folder together. Keep `gates.db` with its matching world data.
@@ -37,6 +39,8 @@ The release badge shows the latest version published on GitHub. The version abov
 Nexora runs on its own. With WorldGuard installed, it checks build permissions throughout the opening. Mark & Mantle can reserve nearby structures and death chests. Superintendent can filter ambient effects by player preference.
 
 Upgrading from Paper 26.3 or a development build? See [configuration and data upgrades](CONFIG-MIGRATION.md) for backup, migration and recovery details.
+
+<img src="assets/section-divider.svg" alt="" width="100%" />
 
 ## Your first gate
 
@@ -51,6 +55,8 @@ The frame can have an irregular outline. By default, its opening must contain 2 
 
 **Arrivals** face away from the gate on the side selected at creation. If that side is blocked, clear the landing or stand on the other side, look at the gate and run `/nexora exit set`. Use `/nexora exit reset` to let Nexora check both sides automatically.
 
+<img src="assets/section-divider.svg" alt="" width="100%" />
+
 ## Networks
 
 Clock names are trimmed, Unicode-normalized and compared without regard to case. The first creator owns the network. By default, only that owner or an administrator can add gates. The owner of an individual gate controls its exit and removal.
@@ -62,6 +68,8 @@ Clock names are trimmed, Unicode-normalized and compared without regard to case.
 | `RANDOM` | A randomly selected eligible gate, excluding the one you entered. |
 
 Before creating a third gate, run `/nexora network routing round_robin North Harbour`. Network names with spaces work without quotes. Remove extra gates before switching back to `PAIR`.
+
+<img src="assets/section-divider.svg" alt="" width="100%" />
 
 ## Commands
 
@@ -89,6 +97,8 @@ Aim at an opening or a frame within 12 blocks for commands that use a target. Wh
 | `/nexora waterframe debug` | Inspect the experimental water-frame settings. |
 | `/nexora waterpreview <water\|waterlogged\|reset>` | Preview the top edge for 15 seconds on your own client, or clear the preview. |
 
+<img src="assets/subsection-divider.svg" alt="" width="100%" />
+
 ### Permissions
 
 | Permission | Default | Access |
@@ -102,6 +112,8 @@ Aim at an opening or a frame within 12 blocks for commands that use a target. Wh
 | `nexora.admin` | Operators | Manage other players' gates and networks, inspect and diagnose gates. |
 | `nexora.reload` | Operators | Reload configuration independently of `nexora.admin`. |
 
+<img src="assets/section-divider.svg" alt="" width="100%" />
+
 ## Appearance and settings
 
 - **Animated gates** use `portal.render-mode: EVENT_HORIZON` on new installations. The server keeps the opening clear. Players who load the pack see the chosen texture, initially `CRYSTAL_SPRING`. The default `LEGACY` fallback shows client-side water to players without the pack.
@@ -111,6 +123,8 @@ Aim at an opening or a frame within 12 blocks for commands that use a target. Wh
 - **Effects** include ambient, creation, removal and travel particles and sounds. Set a particle count to zero to suppress that burst. Use a namespaced sound key such as `minecraft:entity.enderman.teleport`.
 
 See the [default settings](src/main/resources/config.yml) for all eight textures and the [effects file](src/main/resources/effects.yml) for the individual controls. Apply supported changes with `/nexora reload`.
+
+<img src="assets/section-divider.svg" alt="" width="100%" />
 
 ## Build and verify
 
@@ -128,6 +142,8 @@ python3 tools/verify-release.py --build --tag release-1.4.0
 ```
 
 This builds the exact source ZIP exported from HEAD, checks the packaged classes, resources and versions, and prints SHA-256 checksums. Both artifacts land in `target/`. The command leaves tags and remotes untouched.
+
+<img src="assets/section-divider.svg" alt="" width="100%" />
 
 ## Credits and license
 

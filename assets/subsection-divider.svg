@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="24" viewBox="0 0 1600 24">
+  <title>Nexora — portal keystone</title>
+  <defs>
+    <linearGradient id="flow">
+      <stop stop-color="#3073bd" stop-opacity="0"/>
+      <stop offset=".5" stop-color="#11acbc"/>
+      <stop offset="1" stop-color="#3073bd" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#flow)" d="M0 12 660 10H757L771 17H785V21H769L756 14H660ZM1600 12 940 10H843L829 17H815V21H831L844 14H940Z"/>
+  <path fill="#1685ac" d="M770 9 776 3 782 9 776 15ZM818 9 824 3 830 9 824 15ZM790 12 800 0 810 12 800 24Z"/>
+  <path fill="#52ebff" d="M793 12 800 4 807 12 800 20Z"/>
+  <path fill="#d0feff" d="M793 12 800 4V12H807L800 20V12Z"/>
+</svg>
