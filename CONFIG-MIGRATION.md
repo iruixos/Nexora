@@ -1,10 +1,10 @@
-# Upgrading to Nexora 1.4.1
+# Upgrading to Nexora 1.4.2
 
 ## Before startup
 
 1. Stop the server. Keep a matching backup of the previous Paper installation, worlds, plugin JAR and all of `plugins/Nexora/`. This includes `gates.db`, any SQLite sidecar files, both YAML files and any custom ZIP.
 2. Test the upgrade on a copy first, particularly when moving a world from 26.3 to 26.4.1. Preserve world UUIDs. Gate positions use the world UUID and block coordinates.
-3. Replace the previous JAR with `nexora-1.4.1.jar`. Start Paper 26.4.1 on Java 25 and check the Nexora startup banner, gate count and any migration messages.
+3. Replace the previous JAR with `nexora-1.4.2.jar`. Start Paper 26.4.1 on Java 25 and check the Nexora startup banner, gate count and any migration messages.
 
 ## What changes on disk
 

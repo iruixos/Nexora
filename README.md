@@ -21,9 +21,11 @@
 
 Build a gate at home and another at the harbour. Name both with the same clock and walk through to travel between them. Gate owners can choose the exit side, add more stops and change how a network routes players. Animated portals use an optional resource pack.
 
-**Nexora 1.4.1** runs on **Paper 26.4.1** with **Java 25**. Tested on build 88 beta. Players can join with a vanilla **Minecraft Java Edition 26.4.1** client.
+**Nexora 1.4.2** runs on **Paper 26.4.1** with **Java 25**. Tested on build 88 beta. Players can join with a vanilla **Minecraft Java Edition 26.4.1** client.
 
-[Published downloads](https://github.com/iruixos/Nexora/releases) · [Installation](#installation-and-updating) · [Your first gate](#your-first-gate) · [Commands](#commands) · [Release notes](RELEASE-NOTES-1.4.1.md)
+[Published downloads](https://github.com/iruixos/Nexora/releases) · [Installation](#installation-and-updating) · [Your first gate](#your-first-gate) · [Commands](#commands) · [Release notes](RELEASE-NOTES-1.4.2.md)
+
+**Security update.** Creating a gate requires permission for the opening and its frame. Check WorldGuard rules on both sides of a shared boundary and keep registered WayBridge supports and protected death chests clear.
 
 The release badge shows the latest version published on GitHub. The version above describes the source on this branch.
 
@@ -31,10 +33,10 @@ The release badge shows the latest version published on GitHub. The version abov
 
 ## Installation and updating
 
-This release includes a detached Ed25519 signature. For a manual install, keep `nexora-1.4.1.jar.sig` beside `nexora-1.4.1.jar` in `plugins/` for VanillaPlusSuite’s verified plugin list. [iruixos Courier](https://github.com/iruixos/Courier) verifies and retains the signature when it stages an update.
+This release includes a detached Ed25519 signature. For a manual install, keep `nexora-1.4.2.jar.sig` beside `nexora-1.4.2.jar` in `plugins/` for VanillaPlusSuite’s verified plugin list. [iruixos Courier](https://github.com/iruixos/Courier) verifies and retains the signature when it stages an update.
 
 1. Stop Paper. For an upgrade, back up the worlds, the existing plugin JAR and the entire `plugins/Nexora/` folder together. Keep `gates.db` with its matching world data.
-2. Put one copy of `nexora-1.4.1.jar` in `plugins/`, replacing any earlier Nexora JAR. You can also [build it from source](#build-and-verify).
+2. Put one copy of `nexora-1.4.2.jar` in `plugins/`, replacing any earlier Nexora JAR. You can also [build it from source](#build-and-verify).
 3. Start Paper. Check the reported version and gate count in the console, then review `plugins/Nexora/config.yml` and `effects.yml`.
 4. Run `/nexora doctor` and visit a pair in both directions. Check the landing and the appearance with and without the pack.
 
@@ -137,10 +139,10 @@ mvn clean verify
 python3 tools/verify-release.py
 ```
 
-The plugin is `target/nexora-1.4.1.jar`. The tests use a temporary loopback port for the HTTP checks. To verify the release from a clean, committed `main` checkout, run the following with Python 3.10 or later and Git.
+The plugin is `target/nexora-1.4.2.jar`. The tests use a temporary loopback port for the HTTP checks. To verify the release from a clean, committed `main` checkout, run the following with Python 3.10 or later and Git.
 
 ```sh
-python3 tools/verify-release.py --build --tag release-1.4.1
+python3 tools/verify-release.py --build --tag release-1.4.2
 ```
 
 This builds the exact source ZIP exported from HEAD, checks the packaged classes, resources and versions, and prints SHA-256 checksums. Both artifacts land in `target/`. The command leaves tags and remotes untouched.

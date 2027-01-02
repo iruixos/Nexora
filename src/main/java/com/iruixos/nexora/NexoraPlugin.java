@@ -19,7 +19,9 @@ import org.bukkit.event.world.ChunkLoadEvent;
 import org.bukkit.event.world.ChunkUnloadEvent;
 import org.bukkit.event.world.WorldLoadEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.util.BoundingBox;
 
 public final class NexoraPlugin extends JavaPlugin implements Listener {
   private static final Pattern LEGACY_NAME_FORMAT = Pattern.compile("(?i)§[0-9A-FK-ORX]");
@@ -32,8 +34,6 @@ public final class NexoraPlugin extends JavaPlugin implements Listener {
   private final Set<Gate> watched = new LinkedHashSet<>();
   private final Set<Gate> active = new LinkedHashSet<>();
   private GateTravel travel;
-  private org.bukkit.plugin.Plugin mamPlugin;
-  private java.lang.reflect.Method mamMethod;
   private WaterFrameExperiment waterFrame;
   private EventHorizonRenderer horizon;
   private NexoraResourcePack resourcePack;
@@ -108,21 +108,15 @@ public final class NexoraPlugin extends JavaPlugin implements Listener {
     return false;
   }
 
-  private boolean mamProtected(World world, Gate gate) {
-    var mam = Bukkit.getPluginManager().getPlugin("MarkAndMantle");
-    if (mam == null) return false;
-    if (!mam.isEnabled()) return true;
+  // Only queried during registration. The padded tiles cover the frame as well as the opening.
+  static boolean reserved(Plugin provider, String method, World world, Gate gate) {
+    if (provider == null) return false;
+    if (!provider.isEnabled()) return true;
     try {
-      if (mam != mamPlugin) {
-        mamPlugin = mam;
-        mamMethod = null;
-        mamMethod =
-            mam.getClass()
-                .getMethod("hasProtectedBlocks", World.class, org.bukkit.util.BoundingBox.class);
-      }
-      if (mamMethod == null) return true;
+      var check = provider.getClass().getMethod(method, World.class, BoundingBox.class);
       for (Gate.Tile tile : gate.tiles) {
-        if ((boolean) mamMethod.invoke(mam, world, tile.protectionBounds(gate.plane))) return true;
+        if (!Boolean.FALSE.equals(check.invoke(provider, world, tile.protectionBounds(gate.plane))))
+          return true;
       }
       return false;
     } catch (ReflectiveOperationException | RuntimeException | LinkageError ex) {
@@ -130,12 +124,31 @@ public final class NexoraPlugin extends JavaPlugin implements Listener {
     }
   }
 
-  private boolean mayActivate(Player player, Gate gate, List<Block> interior) {
-    if (mamProtected(interior.getFirst().getWorld(), gate)) return false;
-    var wg = getServer().getPluginManager().getPlugin("WorldGuard");
+  private boolean mayActivate(Player player, World world, Gate gate) {
+    if (!player.hasPermission("nexora.admin") && !registry.index.canClaimFrame(gate)) return false;
+    for (Cell cell : gate.cells)
+      if (!BuildAccess.allowed(getServer(), player, cell.block(world).getLocation())) return false;
+    for (Cell cell : gate.boundary)
+      if (!BuildAccess.allowed(getServer(), player, cell.block(world).getLocation())) return false;
+    var plugins = getServer().getPluginManager();
+    if (reserved(plugins.getPlugin("MarkAndMantle"), "hasProtectedBlocks", world, gate)
+        || reserved(plugins.getPlugin("VanillaPlusSuite"), "hasProtectedDeathChests", world, gate))
+      return false;
+    var wayBridge = plugins.getPlugin("WayBridge");
+    if (wayBridge != null) {
+      if (!wayBridge.isEnabled()) return false;
+      try {
+        var reserved = wayBridge.getClass().getMethod("isRegisteredSignOrSupport", Block.class);
+        for (Cell cell : gate.boundary)
+          if (!Boolean.FALSE.equals(reserved.invoke(wayBridge, cell.block(world)))) return false;
+      } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+        return false;
+      }
+    }
+    var wg = plugins.getPlugin("WorldGuard");
     if (wg == null) return true;
     try {
-      return wg.isEnabled() && RegionProtection.mayModify(player, interior);
+      return wg.isEnabled() && RegionProtection.mayModify(player, world, gate);
     } catch (RuntimeException | LinkageError error) {
       getLogger().warning("WorldGuard query unavailable: " + error.getMessage());
       return false;
@@ -193,8 +206,8 @@ public final class NexoraPlugin extends JavaPlugin implements Listener {
     resourcePack = new NexoraResourcePack(this);
     resourcePack.start();
     getServer().getPluginManager().registerEvents(this, this);
-    // Periodic validation catches explosions, piston movement, external edits and
-    // changes made while the gate was unloaded. Never force-load chunks.
+    getServer().getPluginManager().registerEvents(new GateProtection(registry.index), this);
+    // Periodic validation catches external edits and changes made while the gate was unloaded.
     getServer().getScheduler().runTaskTimer(this, this::validateLoadedGates, 40L, 40L);
     getServer()
         .getScheduler()
@@ -468,8 +481,8 @@ public final class NexoraPlugin extends JavaPlugin implements Listener {
             "§eStand clearly on the side of the gate where arriving players should exit, then activate it again.");
         return;
       }
-      if (!mayActivate(p, gate, frame.interior())) {
-        p.sendMessage("§cPortal creation is blocked by region or infrastructure protection.");
+      if (!mayActivate(p, start.getWorld(), gate)) {
+        p.sendMessage("§cThis opening or frame is protected.");
         return;
       }
       gate.setPreferredExit(gate.sideFrom(p.getLocation()));

@@ -225,9 +225,10 @@ final class NexoraCommands implements TabExecutor {
         if (sender.hasPermission("nexora.use"))
           sender.sendMessage("§bTravel §7- §fWalk into a gate to teleport to another gate.");
         helpLine(sender, "/nexora help [page]", "Show this guide (pages 1-3).");
-        helpLine(sender, "/nexora info", "Look at a gate to view its ID and owner.");
-        if (sender.hasPermission("nexora.network.info") || admin)
+        if (sender.hasPermission("nexora.network.info") || admin) {
+          helpLine(sender, "/nexora info", "Look at a gate to view its ID and owner.");
           helpLine(sender, "/nexora exit info", "Show the gate's preferred exit direction.");
+        }
         if (sender.hasPermission("nexora.exit.manage") || admin) {
           helpLine(
               sender,
@@ -359,6 +360,10 @@ final class NexoraCommands implements TabExecutor {
                               + g.worldId));
         }
         case "info" -> {
+          if (!sender.hasPermission("nexora.network.info") && !sender.hasPermission("nexora.admin")) {
+            sender.sendMessage("§cNo permission.");
+            return true;
+          }
           if (!(sender instanceof Player p)) {
             sender.sendMessage("§cLook at a gate in-game to inspect it.");
             return true;
@@ -515,7 +520,7 @@ final class NexoraCommands implements TabExecutor {
     if (args.length == 1) {
       options.add("help");
       if (sender instanceof Player) {
-        options.add("info");
+        if (read) options.add("info");
         if (read || exit) options.add("exit");
       }
       if (read || route) options.add("network");

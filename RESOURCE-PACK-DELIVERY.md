@@ -4,6 +4,8 @@ The optional pack provides all eight animated textures for `EVENT_HORIZON`. The 
 
 ## Stock HTTPS delivery
 
+For public deployments, prefer the stock HTTPS service or a static host you control. If you enable the optional HTTP server behind a reverse proxy, restrict access to the proxy and set connection, request and response time limits there. The listener uses a bounded worker pool. The JVM controls socket timeouts.
+
 Fresh installations use these settings in [config.yml](src/main/resources/config.yml).
 
 ```yaml

@@ -72,6 +72,17 @@ final class GateIndex {
     return frames(block.getWorld().getUID(), Cell.of(block));
   }
 
+  // Enforce ownership on new claims only. Keep loading legacy shared frames so
+  // every existing registration remains protected and can still be removed.
+  boolean canClaimFrame(Gate candidate) {
+    for (Cell cell : candidate.boundary) {
+      for (Gate existing : frames(candidate.worldId, cell)) {
+        if (!existing.owner.equals(candidate.owner)) return false;
+      }
+    }
+    return true;
+  }
+
   // Step through exact block positions along a unit eye ray. A rectangular bounding
   // box includes holes, corners and unrelated gates behind irregular frames.
   Gate target(UUID world, Vector eye, Vector direction) {
